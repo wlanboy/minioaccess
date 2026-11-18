@@ -87,7 +87,7 @@ async function api(method, path, body) {
 async function mutate(btn, method, path, body) {
     try {
         const data = await busy(btn, () => api(method, path, body));
-        toast(data.message, "success");
+        toast(data.message, data.warning ? "warning" : "success");
         await render();
         return true;
     } catch (err) {
@@ -102,14 +102,14 @@ async function mutate(btn, method, path, body) {
 
 function toast(message, type = "info") {
     const el = h("div", { class: `toast toast-${type}` },
-        icon(type === "error" ? "alert" : "check"), h("span", null, message));
+        icon(type === "success" ? "check" : "alert"), h("span", null, message));
     document.getElementById("toasts").append(el);
     const remove = () => {
         el.classList.add("leaving");
         el.addEventListener("animationend", () => el.remove(), { once: true });
     };
     el.addEventListener("click", remove);
-    setTimeout(remove, type === "error" ? 8000 : 4000);
+    setTimeout(remove, type === "success" ? 4000 : 8000);
 }
 
 /**
@@ -180,9 +180,11 @@ function searchInput(placeholder, onInput) {
 /**
  * Rückfrage vor dem Löschen eines Buckets. Standard: nur leere Buckets (mc rb).
  * Mit Häkchen wird der Inhalt mitgelöscht (rb --force); dann muss der Name
- * eingetippt werden. Ergibt `{ force }` oder bei Abbruch `null`.
+ * eingetippt werden. `grants` ist die Zahl der Berechtigungen auf dem Bucket,
+ * die beim Löschen mit entfernt werden (null = unbekannt).
+ * Ergibt `{ force }` oder bei Abbruch `null`.
  */
-function confirmBucketDelete(bucket) {
+function confirmBucketDelete(bucket, grants) {
     const dialog = document.getElementById("dialog");
     const force = h("input", { type: "checkbox" });
     const nameField = h("input", { placeholder: bucket, autocomplete: "off", spellcheck: "false" });
@@ -200,6 +202,11 @@ function confirmBucketDelete(bucket) {
     dialog.replaceChildren(h("form", { method: "dialog" },
         h("h3", null, "Bucket löschen?"),
         h("p", null, `„${bucket}“ wird nur gelöscht, wenn er leer ist.`),
+        h("p", null, grants === null
+            ? "Die Berechtigungen auf diesen Bucket werden mit entfernt."
+            : grants === 0
+                ? "Auf diesen Bucket sind keine Berechtigungen vergeben."
+                : `${grants} Berechtigung${grants === 1 ? "" : "en"} auf diesen Bucket ${grants === 1 ? "wird" : "werden"} mit entfernt.`),
         h("label", { class: "dialog-check" }, force,
             h("span", null, "Inhalt mitlöschen (alle Objekte, nicht rückgängig zu machen)")),
         nameRow,
@@ -375,7 +382,9 @@ async function bucketsView() {
                 variant: "btn-ghost btn-icon danger", iconName: "trash", title: "Löschen",
                 onclick: async (e) => {
                     e.preventDefault();
-                    const choice = await confirmBucketDelete(b);
+                    const grants = await api("GET", `/buckets/${enc(b)}/policies`)
+                        .then((list) => list.length, () => null);
+                    const choice = await confirmBucketDelete(b, grants);
                     if (choice) {
                         const query = choice.force ? "?force=true" : "";
                         await mutate(del, "DELETE", `/buckets/${enc(b)}${query}`);

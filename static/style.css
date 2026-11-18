@@ -491,6 +491,8 @@ td.actions .btn + .btn { margin-left: 2px; }
 .toast-success .icon { color: var(--success); }
 .toast-error { border-color: rgb(242 85 90 / 0.5); }
 .toast-error .icon { color: var(--danger); }
+.toast-warning { border-color: rgb(245 181 68 / 0.5); }
+.toast-warning .icon { color: var(--warning); }
 .toast.leaving { animation: toast-out 0.18s ease-in forwards; }
 
 /* Dialog ----------------------------------------------------------------- */
