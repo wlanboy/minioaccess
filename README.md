@@ -109,10 +109,11 @@ docker run --name minioweb -d -p 9002:9002 \
   --restart unless-stopped wlanboy/minioweb
 ```
 ## Docker Compose
-`compose.yaml` builds the image from the Dockerfile and starts it next to the official `redis` image.
-The Redis tag lives in `redis-version.env`, MinIO credentials in `.env`.
+`compose.yaml` builds the image from the Dockerfile and starts it next to a local MinIO
+(`quay.io/minio/minio`, needs `docker login quay.io`). `MINIO_ACCESS_KEY` and `MINIO_SECRET_KEY` from
+`.env` become the MinIO root credentials, and the app always talks to `http://minio:9000`.
 ```
-docker compose --env-file redis-version.env up -d --build
+docker compose up -d --build
 ```
-Redis has no host port and is reachable inside the Compose network as `redis:6379`, with data in the
-`redis-data` volume. `MINIOACCESS_PORT` changes the host port (default 9002).
+MinIO listens on `127.0.0.1:9000` (`MINIO_PORT`) and keeps its data in the `minio-data` volume.
+`MINIO_VERSION` selects the image tag (default `latest`), `MINIOACCESS_PORT` the app port (default 9002).

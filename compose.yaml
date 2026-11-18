@@ -1,6 +1,8 @@
-# Start: docker compose --env-file redis-version.env up -d --build
-# redis-version.env liefert REDIS_VERSION für das Image-Tag. Die Zugangsdaten für MinIO
-# liest der App-Container aus .env (env_file), die bleibt außerhalb von Git.
+# Start: docker compose up -d --build
+# Lokaler Stack aus minioaccess und einem MinIO zum Testen. Compose liest .env (bleibt außerhalb
+# von Git) für beides: MINIO_ACCESS_KEY und MINIO_SECRET_KEY werden die Root-Credentials des
+# MinIO-Containers, der App-Container bekommt dieselben Werte per env_file.
+# Das Image liegt auf quay.io und braucht dort einen Login (docker login quay.io).
 
 services:
   minioaccess:
@@ -12,10 +14,13 @@ services:
     env_file:
       - path: .env
         required: true
+    environment:
+      # Immer gegen den MinIO aus diesem Stack, auch wenn .env einen anderen Endpoint nennt
+      MINIO_ENDPOINT: http://minio:9000
     ports:
       - "${MINIOACCESS_PORT:-9002}:9002"
     depends_on:
-      redis:
+      minio:
         condition: service_healthy
     # Wie im Cluster: read-only Root-Dateisystem, /tmp beschreibbar (MC_CONFIG_DIR=/tmp/.mc)
     read_only: true
@@ -27,20 +32,26 @@ services:
       - no-new-privileges:true
     restart: unless-stopped
 
-  redis:
-    image: redis:${REDIS_VERSION:?REDIS_VERSION fehlt, mit --env-file redis-version.env starten}
-    command: ["redis-server", "--appendonly", "yes"]
-    # Kein Port nach außen, erreichbar nur im Compose-Netz unter redis:6379
+  minio:
+    image: quay.io/minio/minio:${MINIO_VERSION:-latest}
+    command: ["server", "/data"]
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ACCESS_KEY:?MINIO_ACCESS_KEY fehlt in .env}
+      MINIO_ROOT_PASSWORD: ${MINIO_SECRET_KEY:?MINIO_SECRET_KEY fehlt in .env}
+    # Nur auf localhost, damit Tests und mc vom Host aus zugreifen können
+    ports:
+      - "127.0.0.1:${MINIO_PORT:-9000}:9000"
     volumes:
-      - redis-data:/data
+      - minio-data:/data
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
-      interval: 10s
+      # Das Image bringt mc mit, curl nicht
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 5s
       timeout: 3s
-      retries: 5
+      retries: 10
     security_opt:
       - no-new-privileges:true
     restart: unless-stopped
 
 volumes:
-  redis-data:
+  minio-data:
