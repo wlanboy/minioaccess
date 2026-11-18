@@ -13,6 +13,7 @@ from mc_commands import (
     POLICY_TYPES,
     McError,
     bucket_policy_name,
+    bucket_usage,
     change_password,
     create_bucket,
     create_user,
@@ -23,11 +24,13 @@ from mc_commands import (
     disable_user,
     enable_user,
     get_bucket_policies,
+    get_policy,
     is_valid_access_key,
     is_valid_bucket,
     is_valid_policy_name,
     is_valid_secret,
     list_buckets,
+    list_policies,
     list_policy_details,
     list_users,
     remove_bucket_policies,
@@ -165,11 +168,17 @@ def _require_bucket(value: str) -> str:
     return value
 
 
-def _require_existing_bucket(value: str) -> str:
+def _find_bucket(value: str) -> dict:
+    """Eintrag aus list_buckets() (name, created), sonst 404."""
     value = _require_bucket(value)
-    if value not in list_buckets():
-        raise HTTPException(status_code=404, detail=f"Fehler: Bucket '{value}' existiert nicht.")
-    return value
+    for bucket in list_buckets():
+        if bucket["name"] == value:
+            return bucket
+    raise HTTPException(status_code=404, detail=f"Fehler: Bucket '{value}' existiert nicht.")
+
+
+def _require_existing_bucket(value: str) -> str:
+    return _find_bucket(value)["name"]
 
 
 def _require_user(value: str) -> str:
@@ -274,6 +283,13 @@ def buckets_list():
     return list_buckets()
 
 
+@app.get("/api/buckets/{name}")
+def buckets_detail(name: str):
+    """Ein Bucket mit Größe (Bytes) und Objektanzahl. Teuer (`mc du`), nur für die Detailseite."""
+    bucket = _find_bucket(name)
+    return {**bucket, **bucket_usage(bucket["name"])}
+
+
 @app.post("/api/buckets")
 def buckets_create(body: BucketCreate):
     name = _require_bucket(body.name)
@@ -346,6 +362,14 @@ def bucket_policy_detach(name: str, policy: str, user: str):
 @app.get("/api/policies")
 def policies_list():
     return list_policy_details()
+
+
+@app.get("/api/policies/{name}")
+def policies_detail(name: str):
+    name = _require_policy(name)
+    if name not in list_policies():
+        raise HTTPException(status_code=404, detail=f"Fehler: Policy '{name}' existiert nicht.")
+    return get_policy(name)
 
 
 @app.delete("/api/policies/{name}")

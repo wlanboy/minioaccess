@@ -10,6 +10,7 @@ import mc_commands
 from mc_commands import (
     AccessChange,
     McError,
+    bucket_usage,
     change_password,
     check_connection,
     create_bucket,
@@ -18,6 +19,7 @@ from mc_commands import (
     delete_bucket,
     ensure_bucket_policy,
     get_bucket_policies,
+    get_policy,
     get_policy_details,
     is_valid_bucket,
     list_buckets,
@@ -25,6 +27,7 @@ from mc_commands import (
     list_users,
     load_settings,
     policy_statements,
+    policy_users,
     remove_bucket_policies,
     run_mc_command,
     set_bucket_access,
@@ -81,21 +84,34 @@ class TestPolicyStatements:
 # list_users
 # ---------------------------------------------------------------------------
 
-def _user_json(access_key: str, enabled: bool) -> str:
+def _user_json(access_key: str, enabled: bool, policies: str | None = None) -> str:
     status = "enabled" if enabled else "disabled"
-    return json.dumps({"status": "success", "accessKey": access_key, "userStatus": status})
+    entry = {"status": "success", "accessKey": access_key, "userStatus": status}
+    if policies is not None:
+        entry["policyName"] = policies
+    return json.dumps(entry)
+
+
+def _user(name: str, enabled: bool = True, policies: list[str] | None = None) -> dict:
+    return {"name": name, "enabled": enabled, "policies": policies or []}
 
 
 class TestListUsers:
     def test_parses_two_users(self):
         output = f"{_user_json('alice', True)}\n{_user_json('bob', True)}"
         with patch("mc_commands.run_mc_command", return_value=output):
-            assert list_users() == [{"name": "alice", "enabled": True}, {"name": "bob", "enabled": True}]
+            assert list_users() == [_user("alice"), _user("bob")]
 
     def test_parses_disabled_user(self):
         output = f"{_user_json('alice', True)}\n{_user_json('bob', False)}"
         with patch("mc_commands.run_mc_command", return_value=output):
-            assert list_users() == [{"name": "alice", "enabled": True}, {"name": "bob", "enabled": False}]
+            assert list_users() == [_user("alice"), _user("bob", enabled=False)]
+
+    def test_policies(self):
+        """mc liefert mehrere Policies kommasepariert in policyName."""
+        output = f"{_user_json('alice', True, 'diagnostics,readonly')}\n{_user_json('bob', True, '')}"
+        with patch("mc_commands.run_mc_command", return_value=output):
+            assert list_users() == [_user("alice", policies=["diagnostics", "readonly"]), _user("bob")]
 
     def test_error_is_raised(self):
         """Regression 2.3: MinIO nicht erreichbar darf nicht als leere Liste erscheinen."""
@@ -105,19 +121,35 @@ class TestListUsers:
     def test_ignores_empty_lines(self):
         output = f"{_user_json('alice', True)}\n\n{_user_json('bob', True)}\n"
         with patch("mc_commands.run_mc_command", return_value=output):
-            assert list_users() == [{"name": "alice", "enabled": True}, {"name": "bob", "enabled": True}]
+            assert list_users() == [_user("alice"), _user("bob")]
 
     def test_single_user(self):
         with patch("mc_commands.run_mc_command", return_value=_user_json("charlie", True)):
-            assert list_users() == [{"name": "charlie", "enabled": True}]
+            assert list_users() == [_user("charlie")]
+
+
+class TestPolicyUsers:
+    def test_maps_policy_to_users(self):
+        output = "\n".join([
+            _user_json("alice", True, "data-readonly,diagnostics"),
+            _user_json("bob", False, "data-readonly"),
+            _user_json("carol", True),
+        ])
+        with patch("mc_commands.run_mc_command", return_value=output):
+            assert policy_users() == {"data-readonly": ["alice", "bob"], "diagnostics": ["alice"]}
 
 
 # ---------------------------------------------------------------------------
 # list_buckets
 # ---------------------------------------------------------------------------
 
+CREATED = "2026-11-18T10:27:06.732+01:00"
+
+
 def _bucket_json(name: str) -> str:
-    return json.dumps({"status": "success", "type": "folder", "key": f"{name}/", "size": 0})
+    """Ausgabe von `mc --json ls ALIAS` pro Bucket (gegen MinIO RELEASE.2026-08-04 geprüft)."""
+    return json.dumps({"status": "success", "type": "folder", "lastModified": CREATED, "size": 0,
+                       "key": f"{name}/", "etag": "", "url": "http://127.0.0.1:9000/", "versionOrdinal": 1})
 
 
 class TestListBuckets:
@@ -125,13 +157,17 @@ class TestListBuckets:
         output = f"{_bucket_json('mybucket')}\n{_bucket_json('other')}"
         with patch("mc_commands.run_mc_command", return_value=output):
             buckets = list_buckets()
-        assert "mybucket" in buckets
-        assert "other" in buckets
+        assert [b["name"] for b in buckets] == ["mybucket", "other"]
 
-    def test_strips_trailing_slash(self):
+    def test_strips_trailing_slash_and_keeps_created(self):
         with patch("mc_commands.run_mc_command", return_value=_bucket_json("mybucket")):
             buckets = list_buckets()
-        assert buckets == ["mybucket"]
+        assert buckets == [{"name": "mybucket", "created": CREATED}]
+
+    def test_missing_last_modified(self):
+        entry = json.dumps({"status": "success", "type": "folder", "key": "mybucket/"})
+        with patch("mc_commands.run_mc_command", return_value=entry):
+            assert list_buckets() == [{"name": "mybucket", "created": None}]
 
     def test_error_is_raised(self):
         with patch("mc_commands.run_mc_command", side_effect=REFUSED), pytest.raises(McError):
@@ -146,7 +182,25 @@ class TestListBuckets:
         output = f"{_bucket_json('mybucket')}\n{file_entry}"
         with patch("mc_commands.run_mc_command", return_value=output):
             buckets = list_buckets()
-        assert buckets == ["mybucket"]
+        assert [b["name"] for b in buckets] == ["mybucket"]
+
+
+class TestBucketUsage:
+    def test_parses_du(self):
+        output = json.dumps({"prefix": "data", "size": 12, "objects": 2, "status": "success", "isVersions": False})
+        with patch("mc_commands.run_mc_command", return_value=output) as run:
+            assert bucket_usage("data") == {"size": 12, "objects": 2}
+        assert run.call_args.args[0] == ["du", "test/data"]
+
+    def test_unexpected_output(self):
+        with patch("mc_commands.run_mc_command", return_value=""), pytest.raises(McError) as exc:
+            bucket_usage("data")
+        assert exc.value.status == 502
+
+    def test_invalid_bucket(self):
+        with patch("mc_commands.run_mc_command") as run, pytest.raises(ValueError):
+            bucket_usage("--recursive")
+        run.assert_not_called()
 
 
 # ---------------------------------------------------------------------------
@@ -224,14 +278,15 @@ class TestCreateBucketPolicy:
         assert policy["Statement"] == policy_statements("testbucket", "readwrite")
 
 
-def _info_json(name: str, statements: list[dict]) -> str:
-    """Ausgabe von `mc --json admin policy info` (mc RELEASE.2025-08-13)."""
-    return json.dumps({
-        "status": "success",
-        "policy": name,
-        "policyInfo": {"PolicyName": name, "Policy": {"Version": "2012-10-17", "Statement": statements}},
-        "isGroup": False,
-    })
+def _info_json(name: str, statements: list[dict], created: bool = False) -> str:
+    """Ausgabe von `mc --json admin policy info` (mc RELEASE.2025-08-13).
+
+    CreateDate/UpdateDate gibt es nur bei selbst angelegten Policies.
+    """
+    info: dict = {"PolicyName": name, "Policy": {"Version": "2012-10-17", "Statement": statements}}
+    if created:
+        info |= {"CreateDate": "2026-11-18T09:27:12.255Z", "UpdateDate": "2026-11-18T09:27:12.255Z"}
+    return json.dumps({"status": "success", "policy": name, "policyInfo": info, "isGroup": False})
 
 
 class TestEnsureBucketPolicy:
@@ -304,6 +359,48 @@ class TestGetPolicyDetails:
         with patch("mc_commands.run_mc_command", side_effect=REFUSED), pytest.raises(McError):
             get_policy_details("p")
 
+    def test_custom_policy_is_not_builtin(self):
+        """Selbst angelegte Policies haben CreateDate in policyInfo."""
+        output = _info_json("data-readonly", policy_statements("data", "readonly"), created=True)
+        with patch("mc_commands.run_mc_command", return_value=output):
+            details = get_policy_details("data-readonly", {"data-readonly": ["bob"]})
+        assert details["builtin"] is False
+        assert details["users"] == ["bob"]
+
+    def test_builtin_policy_without_create_date(self):
+        """Eingebaute Policies wie iamAdmin haben kein CreateDate, auch wenn sie nicht in der Liste stehen."""
+        output = _info_json("iamAdmin", [{"Effect": "Allow", "Action": ["admin:ListUsers"]}])
+        with patch("mc_commands.run_mc_command", return_value=output):
+            details = get_policy_details("iamAdmin", {})
+        assert details["builtin"] is True
+        assert details["users"] == []
+
+    def test_known_builtin_in_old_format(self):
+        doc = {"status": "success", "policy": {"Statement": []}}
+        with patch("mc_commands.run_mc_command", return_value=json.dumps(doc)):
+            assert get_policy_details("consoleAdmin", {})["builtin"] is True
+            assert get_policy_details("data-readonly", {})["builtin"] is False
+
+
+class TestGetPolicy:
+    def test_returns_document_and_users(self):
+        statements = policy_statements("data", "readonly")
+        with patch("mc_commands.run_mc_command",
+                   return_value=_info_json("data-readonly", statements, created=True)), \
+             patch("mc_commands.policy_users", return_value={"data-readonly": ["bob"]}):
+            result = get_policy("data-readonly")
+        assert result == {
+            "name": "data-readonly",
+            "builtin": False,
+            "users": ["bob"],
+            "document": {"Version": "2012-10-17", "Statement": statements},
+        }
+
+    def test_invalid_name(self):
+        with patch("mc_commands.run_mc_command") as run, pytest.raises(ValueError):
+            get_policy("--help")
+        run.assert_not_called()
+
 
 # ---------------------------------------------------------------------------
 # set_bucket_access: ersetzen statt hinzufügen (Plan 2.1)
@@ -375,8 +472,17 @@ class TestListPolicyDetails:
     def test_keeps_order(self):
         names = [f"p{i}" for i in range(20)]
         with patch("mc_commands.list_policies", return_value=names), \
-             patch("mc_commands.get_policy_details", side_effect=lambda n: {"name": n}):
+             patch("mc_commands.policy_users", return_value={}), \
+             patch("mc_commands.get_policy_details", side_effect=lambda n, users: {"name": n}):
             assert [d["name"] for d in list_policy_details()] == names
+
+    def test_user_list_is_read_once(self):
+        mapping = {"p1": ["bob"]}
+        with patch("mc_commands.list_policies", return_value=["p0", "p1"]), \
+             patch("mc_commands.policy_users", return_value=mapping) as users, \
+             patch("mc_commands.get_policy_details", side_effect=lambda n, u: {"name": n, "users": u.get(n, [])}):
+            assert list_policy_details() == [{"name": "p0", "users": []}, {"name": "p1", "users": ["bob"]}]
+        users.assert_called_once()
 
     def test_empty(self):
         with patch("mc_commands.list_policies", return_value=[]), \
@@ -386,6 +492,7 @@ class TestListPolicyDetails:
 
     def test_error_is_raised(self):
         with patch("mc_commands.list_policies", return_value=["a", "b"]), \
+             patch("mc_commands.policy_users", return_value={}), \
              patch("mc_commands.get_policy_details", side_effect=REFUSED), pytest.raises(McError):
             list_policy_details()
 

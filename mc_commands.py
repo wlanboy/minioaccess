@@ -271,9 +271,22 @@ def _user_entries() -> list[dict]:
 
 def list_users():
     return [
-        {"name": entry["accessKey"], "enabled": entry.get("userStatus") == "enabled"}
+        {
+            "name": entry["accessKey"],
+            "enabled": entry.get("userStatus") == "enabled",
+            "policies": _split_policies(entry.get("policyName")),
+        }
         for entry in _user_entries()
     ]
+
+
+def policy_users() -> dict[str, list[str]]:
+    """Welche User welche Policy haben, aus einem einzigen `admin user list`."""
+    result: dict[str, list[str]] = {}
+    for entry in _user_entries():
+        for policy in _split_policies(entry.get("policyName")):
+            result.setdefault(policy, []).append(entry["accessKey"])
+    return result
 
 
 def enable_user(access_key: str) -> str:
@@ -315,13 +328,24 @@ def change_password(access_key: str, secret_key: str) -> str:
 # Buckets
 # ---------------------------------------------------------------------------
 
-def list_buckets():
+def list_buckets() -> list[dict]:
+    """Buckets mit Name und Erstellungszeit (`lastModified` aus `mc ls`, ISO 8601 mit Offset)."""
     output = run_mc_command(["ls", _alias()])
     return [
-        entry["key"].rstrip("/")
+        {"name": entry["key"].rstrip("/"), "created": entry.get("lastModified")}
         for entry in _parse_ndjson(output)
         if entry.get("type") == "folder" and "key" in entry
     ]
+
+
+def bucket_usage(bucket_name: str) -> dict:
+    """Größe in Bytes und Objektanzahl per `mc du`. Teuer, weil mc den Bucket komplett auflistet."""
+    _check(is_valid_bucket(bucket_name), "Bucket", bucket_name)
+    output = run_mc_command(["du", _target(bucket_name)])
+    entries = _parse_ndjson(output)
+    if not entries:
+        raise McError(f"Unerwartete Antwort von mc du: {output[:200]!r}", 502)
+    return {"size": entries[-1].get("size", 0), "objects": entries[-1].get("objects", 0)}
 
 
 def create_bucket(bucket_name: str) -> str:
@@ -456,39 +480,79 @@ def _as_list(value) -> list:
     return list(value or [])
 
 
-def _policy_document(policy_name: str) -> dict:
+# Rückfall, wenn mc kein policyInfo liefert (ältere Versionen). Neuere MinIO-Versionen
+# bringen weitere mit (iamAdmin, tablesAdmin …), die erkennt _read_policy am fehlenden CreateDate.
+KNOWN_BUILTIN_POLICIES = frozenset({"consoleAdmin", "diagnostics", "readonly", "readwrite", "writeonly"})
+
+
+@dataclass(frozen=True)
+class PolicyInfo:
+    document: dict
+    builtin: bool
+
+
+def _read_policy(policy_name: str) -> PolicyInfo:
     """Policy-Dokument aus `mc admin policy info`, bei unlesbarer Ausgabe ein leeres Dict.
 
     Aktuelle mc-Versionen liefern {"policy": "<name>", "policyInfo": {"Policy": {...}}},
-    ältere {"policy": {...}}.
+    ältere {"policy": {...}}. In policyInfo stehen CreateDate und UpdateDate nur bei
+    selbst angelegten Policies, bei den eingebauten von MinIO fehlen sie.
     """
+    known = policy_name in KNOWN_BUILTIN_POLICIES
     output = run_mc_command(["admin", "policy", "info", _alias(), policy_name])
     try:
         data = json.loads(output)
     except json.JSONDecodeError:
-        return {}
+        return PolicyInfo({}, known)
     if not isinstance(data, dict):
-        return {}
+        return PolicyInfo({}, known)
     info = data.get("policyInfo")
     if isinstance(info, dict) and isinstance(info.get("Policy"), dict):
-        return info["Policy"]
+        return PolicyInfo(info["Policy"], known or "CreateDate" not in info)
     if isinstance(data.get("policy"), dict):
-        return data["policy"]
-    return data if "Statement" in data else {}
+        return PolicyInfo(data["policy"], known)
+    return PolicyInfo(data if "Statement" in data else {}, known)
 
 
-def get_policy_details(policy_name: str) -> dict:
-    """Gibt Actions und Resources einer Policy zurück."""
-    policy_doc = _policy_document(policy_name)
+def _policy_document(policy_name: str) -> dict:
+    return _read_policy(policy_name).document
+
+
+def get_policy_details(policy_name: str, users: dict[str, list[str]] | None = None) -> dict:
+    """Actions und Resources einer Policy, dazu `builtin` und die zugeordneten User.
+
+    `users` ist das Ergebnis von policy_users(); fehlt es, wird es abgefragt.
+    """
+    info = _read_policy(policy_name)
     actions: list[str] = []
     resources: list[str] = []
-    statements = policy_doc.get("Statement", [])
+    statements = info.document.get("Statement", [])
     for stmt in statements if isinstance(statements, list) else []:
         if not isinstance(stmt, dict):
             continue
         actions.extend(a for a in _as_list(stmt.get("Action")) if a not in actions)
         resources.extend(r for r in _as_list(stmt.get("Resource")) if r not in resources)
-    return {"name": policy_name, "actions": actions, "resources": resources}
+    if users is None:
+        users = policy_users()
+    return {
+        "name": policy_name,
+        "builtin": info.builtin,
+        "actions": actions,
+        "resources": resources,
+        "users": users.get(policy_name, []),
+    }
+
+
+def get_policy(policy_name: str) -> dict:
+    """Vollständiges Policy-Dokument mit `builtin` und den zugeordneten Usern."""
+    _check(is_valid_policy_name(policy_name), "Policy", policy_name)
+    info = _read_policy(policy_name)
+    return {
+        "name": policy_name,
+        "builtin": info.builtin,
+        "users": policy_users().get(policy_name, []),
+        "document": info.document,
+    }
 
 
 POLICY_DETAIL_WORKERS = 8
@@ -496,12 +560,14 @@ POLICY_DETAIL_WORKERS = 8
 
 def list_policy_details() -> list[dict]:
     """Details aller Policies. mc liefert das Dokument nur per `policy info`, einzeln
-    pro Policy; die Aufrufe laufen deshalb parallel (Reihenfolge bleibt erhalten)."""
+    pro Policy; die Aufrufe laufen deshalb parallel (Reihenfolge bleibt erhalten).
+    Die User-Zuordnungen kommen aus einem einzigen `admin user list` für alle."""
     names = list_policies()
     if not names:
         return []
+    users = policy_users()
     with ThreadPoolExecutor(max_workers=min(POLICY_DETAIL_WORKERS, len(names))) as pool:
-        return list(pool.map(get_policy_details, names))
+        return list(pool.map(lambda name: get_policy_details(name, users), names))
 
 
 def delete_policy(policy_name: str) -> str:

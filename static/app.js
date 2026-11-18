@@ -376,8 +376,8 @@ async function bucketsView() {
 
     const grid = h("div", { class: "bucket-grid" });
     const fill = (query) => {
-        const visible = buckets.filter((b) => !query || b.toLowerCase().includes(query));
-        grid.replaceChildren(...visible.map((b) => {
+        const visible = buckets.filter((b) => !query || b.name.toLowerCase().includes(query));
+        grid.replaceChildren(...visible.map(({ name: b }) => {
             const del = button("", {
                 variant: "btn-ghost btn-icon danger", iconName: "trash", title: "Löschen",
                 onclick: async (e) => {
@@ -493,9 +493,6 @@ async function bucketView(bucket) {
     ];
 }
 
-/** Von MinIO mitgelieferte Policies, die sich nicht löschen lassen. */
-const BUILTIN_POLICIES = new Set(["consoleAdmin", "diagnostics", "readonly", "readwrite", "writeonly"]);
-
 function chips(values, className) {
     if (!values?.length) return h("span", { class: "muted" }, "–");
     return h("div", { class: "chips" }, values.map((v) => h("span", { class: `chip ${className}` }, v)));
@@ -517,14 +514,14 @@ async function policiesView() {
                     label: "Name",
                     render: (p) => h("span", { class: "policy-cell" },
                         h("span", { class: "mono strong" }, p.name),
-                        BUILTIN_POLICIES.has(p.name) && badge("System", "neutral")),
+                        p.builtin && badge("System", "neutral")),
                 },
                 { label: "Actions", render: (p) => chips(p.actions, "chip-action") },
                 { label: "Resources", render: (p) => chips(p.resources, "chip-resource") },
                 {
                     label: "", class: "actions",
                     render: (p) => {
-                        if (BUILTIN_POLICIES.has(p.name)) return null;
+                        if (p.builtin) return null;
                         const del = button("", {
                             variant: "btn-ghost btn-icon danger", iconName: "trash", title: "Löschen",
                             onclick: async () => {
