@@ -31,6 +31,7 @@ from mc_commands import (
     list_buckets,
     list_policy_details,
     list_users,
+    remove_bucket_policies,
 )
 
 logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO").upper())
@@ -87,6 +88,33 @@ async def csrf_protect(request: Request, call_next):
         if violation:
             return JSONResponse({"detail": f"Fehler: {violation}"}, status_code=403)
     return await call_next(request)
+
+
+# ---------------------------------------------------------------------------
+# Security-Header
+# ---------------------------------------------------------------------------
+# Gilt für alle Antworten (Frontend und API). frame-ancestors 'none' verhindert
+# das Einbetten in fremde Frames (Clickjacking auf die Löschen-Buttons).
+# img-src erlaubt data: für das Favicon in static/index.html. Inline-Scripts
+# und -Styles gibt es nicht. Die Middleware steht nach csrf_protect und liegt
+# damit außen, so bekommen auch dessen 403-Antworten die Header.
+
+SECURITY_HEADERS = {
+    "Content-Security-Policy": (
+        "default-src 'self'; img-src 'self' data:; frame-ancestors 'none'; "
+        "base-uri 'none'; form-action 'self'"
+    ),
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+}
+
+
+@app.middleware("http")
+async def security_headers(request: Request, call_next):
+    response = await call_next(request)
+    for name, value in SECURITY_HEADERS.items():
+        response.headers.setdefault(name, value)
+    return response
 
 
 # ---------------------------------------------------------------------------
@@ -258,8 +286,18 @@ def buckets_delete(name: str, force: bool = False):
     """Löscht nur leere Buckets, außer mit ?force=true (dann samt Inhalt)."""
     name = _require_bucket(name)
     suffix = " inklusive aller Objekte" if force else ""
+    # Erst den Bucket: Scheitert rb (z. B. nicht leer), bleiben die Berechtigungen unverändert.
     delete_bucket(name, force)
-    return _ok(f"Bucket '{name}'{suffix} gelöscht.")
+    cleanup = remove_bucket_policies(name)
+    message = f"Bucket '{name}'{suffix} gelöscht."
+    if cleanup.detached:
+        message += f" {cleanup.detached} Berechtigung(en) entfernt."
+    if cleanup.errors:
+        return {
+            "message": f"{message} Nicht alles aufgeräumt: {'; '.join(cleanup.errors)}",
+            "warning": True,
+        }
+    return _ok(message)
 
 
 @app.get("/api/buckets/{name}/policies")

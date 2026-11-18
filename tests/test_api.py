@@ -4,7 +4,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 import main
-from mc_commands import McError
+from mc_commands import McError, PolicyCleanup
 
 CSRF = {"X-Requested-With": "minioaccess"}
 
@@ -28,6 +28,31 @@ def test_index_serves_static_html(client):
 def test_static_assets(client):
     assert client.get("/app.js").status_code == 200
     assert client.get("/style.css").status_code == 200
+
+
+# ---------------------------------------------------------------------------
+# Security-Header
+# ---------------------------------------------------------------------------
+
+class TestSecurityHeaders:
+    def _assert_headers(self, res):
+        for name, value in main.SECURITY_HEADERS.items():
+            assert res.headers.get(name) == value, name
+        assert "frame-ancestors 'none'" in res.headers["content-security-policy"]
+
+    def test_index(self, client):
+        self._assert_headers(client.get("/"))
+
+    def test_api(self, client):
+        with patch.object(main, "list_users", return_value=[]):
+            res = client.get("/api/users")
+        assert res.status_code == 200
+        self._assert_headers(res)
+
+    def test_csrf_rejection(self, client):
+        res = client.post("/api/buckets", json={"name": "abc"})
+        assert res.status_code == 403
+        self._assert_headers(res)
 
 
 # ---------------------------------------------------------------------------
@@ -296,6 +321,11 @@ class TestArgumentInjection:
 # ---------------------------------------------------------------------------
 
 class TestBucketDelete:
+    @pytest.fixture(autouse=True)
+    def cleanup(self):
+        with patch.object(main, "remove_bucket_policies", return_value=PolicyCleanup()) as cleanup:
+            yield cleanup
+
     def test_default_without_force(self, client):
         with patch.object(main, "delete_bucket", return_value="") as delete:
             res = client.delete("/api/buckets/data", headers=CSRF)
@@ -309,10 +339,28 @@ class TestBucketDelete:
         assert "inklusive aller Objekte" in res.json()["message"]
         delete.assert_called_once_with("data", True)
 
-    def test_not_empty_error_is_400(self, client):
+    def test_not_empty_error_is_400(self, client, cleanup):
         with patch.object(main, "delete_bucket", side_effect=McError("bucket is not empty")):
             res = client.delete("/api/buckets/data", headers=CSRF)
         assert res.status_code == 400
+        cleanup.assert_not_called()
+
+    def test_removes_policies_after_bucket(self, client, cleanup):
+        cleanup.return_value = PolicyCleanup(detached=3, removed=["data-readonly"])
+        with patch.object(main, "delete_bucket", return_value=""):
+            res = client.delete("/api/buckets/data", headers=CSRF)
+        assert res.status_code == 200
+        cleanup.assert_called_once_with("data")
+        assert "3 Berechtigung(en) entfernt" in res.json()["message"]
+        assert "warning" not in res.json()
+
+    def test_cleanup_errors_are_warning(self, client, cleanup):
+        cleanup.return_value = PolicyCleanup(errors=["data-readonly löschen: policy in use"])
+        with patch.object(main, "delete_bucket", return_value=""):
+            res = client.delete("/api/buckets/data", headers=CSRF)
+        assert res.status_code == 200
+        assert res.json()["warning"] is True
+        assert "policy in use" in res.json()["message"]
 
 
 # ---------------------------------------------------------------------------

@@ -8,7 +8,7 @@ import subprocess
 import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from urllib.parse import quote, urlsplit
 
 from dotenv import load_dotenv
@@ -458,3 +458,40 @@ def detach_policy(policy_name: str, user: str) -> str:
     _check(is_valid_policy_name(policy_name), "Policy", policy_name)
     _check(is_valid_access_key(user), "Benutzer", user)
     return run_mc_command(["admin", "policy", "detach", _alias(), policy_name, "--user", user])
+
+
+@dataclass
+class PolicyCleanup:
+    """Ergebnis von remove_bucket_policies: gelöste Zuordnungen, gelöschte Policies, Fehler."""
+
+    detached: int = 0
+    removed: list[str] = field(default_factory=list)
+    errors: list[str] = field(default_factory=list)
+
+
+def remove_bucket_policies(bucket: str) -> PolicyCleanup:
+    """Löst die eigenen Policies <bucket>-<typ> von allen Usern und löscht sie.
+
+    Sonst bekämen die alten User sofort wieder Zugriff, sobald jemand einen
+    Bucket gleichen Namens anlegt. Bricht bei einem Fehler nicht ab, sondern
+    sammelt ihn und macht mit dem Rest weiter. MinIO löscht eine Policy nicht,
+    solange sie noch zugeordnet ist, deshalb erst lösen, dann löschen.
+    """
+    _check(is_valid_bucket(bucket), "Bucket", bucket)
+    result = PolicyCleanup()
+    for entry in get_bucket_policies(bucket):
+        try:
+            detach_policy(entry["policy"], entry["user"])
+            result.detached += 1
+        except McError as e:
+            result.errors.append(f"{entry['policy']} von {entry['user']} lösen: {e.message}")
+    own = {bucket_policy_name(bucket, t) for t in POLICY_TYPES}
+    for policy in list_policies():
+        if policy not in own:
+            continue
+        try:
+            delete_policy(policy)
+            result.removed.append(policy)
+        except McError as e:
+            result.errors.append(f"{policy} löschen: {e.message}")
+    return result

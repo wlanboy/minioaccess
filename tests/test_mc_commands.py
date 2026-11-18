@@ -23,6 +23,7 @@ from mc_commands import (
     list_users,
     load_settings,
     policy_statements,
+    remove_bucket_policies,
     run_mc_command,
 )
 
@@ -559,3 +560,61 @@ class TestDeleteBucket:
         with patch("mc_commands.run_mc_command", return_value="") as run:
             delete_bucket("data", force=True)
         assert run.call_args.args[0] == ["rb", "--force", "test/data"]
+
+
+# ---------------------------------------------------------------------------
+# remove_bucket_policies: Aufräumen nach dem Löschen eines Buckets
+# ---------------------------------------------------------------------------
+
+def _policy_list_json(*names: str) -> str:
+    return "\n".join(json.dumps({"status": "success", "policy": n}) for n in names)
+
+
+class TestRemoveBucketPolicies:
+    def _run(self, fail_on: tuple[str, ...] = ()):
+        users = _user_list_json(("alice", "data-readonly,data-backup-readwrite"), ("bob", "data-readwrite"))
+        policies = _policy_list_json("readwrite", "data-readonly", "data-readwrite", "data-backup-readwrite")
+        calls: list[list[str]] = []
+
+        def fake(args):
+            calls.append(args)
+            if args[:3] == ["admin", "user", "list"]:
+                return users
+            if args[:3] == ["admin", "policy", "list"]:
+                return policies
+            if any(word in args for word in fail_on):
+                raise McError("policy in use")
+            return ""
+
+        with patch("mc_commands.run_mc_command", side_effect=fake):
+            result = remove_bucket_policies("data")
+        return result, calls
+
+    def test_detaches_then_removes_own_policies(self):
+        result, calls = self._run()
+        assert result.detached == 2
+        assert result.removed == ["data-readonly", "data-readwrite"]
+        assert result.errors == []
+        changes = [c for c in calls if c[2] in ("detach", "remove")]
+        assert changes == [
+            ["admin", "policy", "detach", "test", "data-readonly", "--user", "alice"],
+            ["admin", "policy", "detach", "test", "data-readwrite", "--user", "bob"],
+            ["admin", "policy", "remove", "test", "data-readonly"],
+            ["admin", "policy", "remove", "test", "data-readwrite"],
+        ]
+
+    def test_leaves_other_buckets_alone(self):
+        _, calls = self._run()
+        assert not any("data-backup-readwrite" in c and c[2] in ("detach", "remove") for c in calls)
+        assert not any(c[-1] == "readwrite" and c[2] == "remove" for c in calls)
+
+    def test_collects_errors_and_continues(self):
+        result, _ = self._run(fail_on=("alice", "data-readwrite"))
+        assert result.detached == 0
+        assert result.removed == ["data-readonly"]
+        assert len(result.errors) == 3
+
+    def test_rejects_invalid_bucket(self):
+        with patch("mc_commands.run_mc_command") as run, pytest.raises(ValueError):
+            remove_bucket_policies("*")
+        run.assert_not_called()
