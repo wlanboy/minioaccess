@@ -109,11 +109,13 @@ docker run --name minioweb -d -p 9002:9002 \
   --restart unless-stopped wlanboy/minioweb
 ```
 ## Docker Compose
-`compose.yaml` builds the image from the Dockerfile and starts it next to a local MinIO
-(`quay.io/minio/minio`, needs `docker login quay.io`). `MINIO_ACCESS_KEY` and `MINIO_SECRET_KEY` from
-`.env` become the MinIO root credentials, and the app always talks to `http://minio:9000`.
+`compose.yaml` builds the image from the Dockerfile and starts it next to a local MinIO. The image is
+`pgsty/minio`, a community build of the upstream MinIO server. The official images are no longer freely
+available. `MINIO_ACCESS_KEY` and `MINIO_SECRET_KEY` from `.env` become the MinIO root credentials, and
+the app always talks to `http://minio:9000`.
 ```
 docker compose up -d --build
 ```
 MinIO listens on `127.0.0.1:9000` (`MINIO_PORT`) and keeps its data in the `minio-data` volume.
-`MINIO_VERSION` selects the image tag (default `latest`), `MINIOACCESS_PORT` the app port (default 9002).
+`MINIO_VERSION` selects the image tag (default `RELEASE.2026-08-04T00-00-00Z`), `MINIOACCESS_PORT`
+the app port (default 9002).

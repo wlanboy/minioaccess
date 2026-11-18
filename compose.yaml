@@ -2,7 +2,8 @@
 # Lokaler Stack aus minioaccess und einem MinIO zum Testen. Compose liest .env (bleibt außerhalb
 # von Git) für beides: MINIO_ACCESS_KEY und MINIO_SECRET_KEY werden die Root-Credentials des
 # MinIO-Containers, der App-Container bekommt dieselben Werte per env_file.
-# Das Image liegt auf quay.io und braucht dort einen Login (docker login quay.io).
+# Image: pgsty/minio (Docker Hub), ein Community-Build des MinIO-Servers aus dem Upstream-Quellcode.
+# Die offiziellen Images (minio/minio, quay.io/minio/minio) sind nicht mehr frei abrufbar.
 
 services:
   minioaccess:
@@ -33,7 +34,7 @@ services:
     restart: unless-stopped
 
   minio:
-    image: quay.io/minio/minio:${MINIO_VERSION:-latest}
+    image: pgsty/minio:${MINIO_VERSION:-RELEASE.2026-08-04T00-00-00Z}
     command: ["server", "/data"]
     environment:
       MINIO_ROOT_USER: ${MINIO_ACCESS_KEY:?MINIO_ACCESS_KEY fehlt in .env}
@@ -44,7 +45,7 @@ services:
     volumes:
       - minio-data:/data
     healthcheck:
-      # Das Image bringt mc mit, curl nicht
+      # Das Image bringt mc mit
       test: ["CMD", "mc", "ready", "local"]
       interval: 5s
       timeout: 3s
