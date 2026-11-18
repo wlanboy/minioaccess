@@ -9,6 +9,7 @@ import pytest
 import mc_commands
 from mc_commands import (
     McError,
+    change_password,
     check_connection,
     create_bucket,
     create_bucket_policy,
@@ -343,6 +344,25 @@ class TestGetBucketPolicies:
 
 
 # ---------------------------------------------------------------------------
+# User-Secret per stdin, nicht in argv (/proc/<pid>/cmdline)
+# ---------------------------------------------------------------------------
+
+class TestUserSecretViaStdin:
+    @pytest.mark.parametrize("func", [create_user, change_password])
+    def test_secret_not_in_argv(self, func):
+        with patch("mc_commands.run_mc_command", return_value="") as run:
+            func("alice", "geheim-12345")
+        assert run.call_args.args[0] == ["admin", "user", "add", "test", "alice"]
+        assert run.call_args.kwargs["stdin"] == "geheim-12345\n"
+
+    def test_subprocess_argv_has_no_secret(self):
+        with patch("mc_commands.subprocess.run", return_value=_completed()) as run:
+            create_user("alice", "geheim-12345")
+        assert "geheim-12345" not in run.call_args.args[0]
+        assert run.call_args.kwargs["input"] == "geheim-12345\n"
+
+
+# ---------------------------------------------------------------------------
 # run_mc_command: Credentials nur per MC_HOST_<alias>
 # ---------------------------------------------------------------------------
 
@@ -379,6 +399,11 @@ class TestRunMcCommand:
         with patch("mc_commands.subprocess.run") as run, pytest.raises(RuntimeError, match="nicht konfiguriert"):
             run_mc_command(["ls", "test"])
         run.assert_not_called()
+
+    def test_stdin_is_passed(self):
+        with patch("mc_commands.subprocess.run", return_value=_completed()) as run:
+            run_mc_command(["admin", "user", "add", "test", "alice"], stdin="geheim\n")
+        assert run.call_args.kwargs["input"] == "geheim\n"
 
     def test_stdout_not_logged(self, caplog):
         caplog.set_level("DEBUG")
@@ -542,6 +567,11 @@ class TestValidation:
     def test_create_user_rejects_flag(self):
         with patch("mc_commands.run_mc_command") as run, pytest.raises(ValueError):
             create_user("--insecure", "x" * 12)
+        run.assert_not_called()
+
+    def test_create_user_rejects_newline_in_secret(self):
+        with patch("mc_commands.run_mc_command") as run, pytest.raises(ValueError):
+            create_user("alice", "secret123\n--insecure")
         run.assert_not_called()
 
     def test_create_bucket_policy_rejects_wildcard(self):

@@ -70,8 +70,9 @@ def settings() -> Settings:
 # ---------------------------------------------------------------------------
 # Eingabeprüfung
 # ---------------------------------------------------------------------------
-# Alle Werte landen als Argumente im mc-Aufruf. Was mit "-" beginnt, liest mc
-# als Flag (z. B. "--insecure"), deshalb ist "-" am Anfang nirgends erlaubt.
+# Alle Werte außer Secrets landen als Argumente im mc-Aufruf. Was mit "-" beginnt,
+# liest mc als Flag (z. B. "--insecure"), deshalb ist "-" am Anfang dort nicht
+# erlaubt. Secrets gehen per stdin an mc und dürfen keinen Zeilenumbruch enthalten.
 
 POLICY_TYPES = ("readonly", "readwrite", "writeonly")
 # S3-Regeln: 3–63 Zeichen, Kleinbuchstaben/Ziffern/Punkt/Bindestrich.
@@ -99,7 +100,8 @@ def is_valid_policy_name(name: str) -> bool:
 
 
 def is_valid_secret(secret: str) -> bool:
-    return not secret.startswith("-")
+    """Das Secret geht per stdin an mc, das nur bis zum ersten Zeilenende liest."""
+    return "\n" not in secret and "\r" not in secret
 
 
 def _check(valid: bool, label: str, value: str):
@@ -164,8 +166,10 @@ def _error_message(result: subprocess.CompletedProcess) -> str:
         return output or f"exit {result.returncode}"
 
 
-def run_mc_command(args: list[str]) -> str:
+def run_mc_command(args: list[str], stdin: str | None = None) -> str:
     """Führt `mc --json <args>` aus und gibt stdout zurück.
+
+    Secrets gehören nicht in args (sichtbar in /proc/<pid>/cmdline), sondern in stdin.
 
     Wirft McError bei Exit-Code ≠ 0, Timeout oder OSError. Geloggt werden nur
     Aktion, Exit-Code und Dauer, nie Argumente oder Ausgabe (Secrets).
@@ -176,7 +180,8 @@ def run_mc_command(args: list[str]) -> str:
     try:
         result = subprocess.run(
             [cfg.mc_binary, "--json", *args],
-            capture_output=True, text=True, check=False, env=_mc_env(cfg), timeout=cfg.mc_timeout,
+            input=stdin, capture_output=True, text=True, check=False, env=_mc_env(cfg),
+            timeout=cfg.mc_timeout,
         )
     except subprocess.TimeoutExpired:
         logger.warning("mc %s: Timeout nach %.0f s", action, cfg.mc_timeout)
@@ -271,11 +276,16 @@ def disable_user(access_key: str) -> str:
     return run_mc_command(["admin", "user", "disable", _alias(), access_key])
 
 
+def _add_user(access_key: str, secret_key: str) -> str:
+    """`mc admin user add ALIAS KEY` liest das Secret von stdin, wenn es kein Terminal ist."""
+    return run_mc_command(["admin", "user", "add", _alias(), access_key], stdin=secret_key + "\n")
+
+
 def create_user(access_key: str, secret_key: str) -> str:
     """Erstellt einen neuen Benutzer."""
     _check(is_valid_access_key(access_key), "Benutzer", access_key)
     _check(is_valid_secret(secret_key), "Secret", secret_key)
-    return run_mc_command(["admin", "user", "add", _alias(), access_key, secret_key])
+    return _add_user(access_key, secret_key)
 
 
 def delete_user(access_key: str) -> str:
@@ -288,7 +298,7 @@ def change_password(access_key: str, secret_key: str) -> str:
     """Ändert das Passwort eines Benutzers."""
     _check(is_valid_access_key(access_key), "Benutzer", access_key)
     _check(is_valid_secret(secret_key), "Secret", secret_key)
-    return run_mc_command(["admin", "user", "add", _alias(), access_key, secret_key])
+    return _add_user(access_key, secret_key)
 
 
 # ---------------------------------------------------------------------------

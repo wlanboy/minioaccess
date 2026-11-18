@@ -268,6 +268,19 @@ class TestBuckets:
             assert client.delete("/api/buckets/data/policies/data-readonly/users/-x", headers=CSRF).status_code == 400
         detach.assert_not_called()
 
+    @pytest.mark.parametrize("policy", [
+        "consoleAdmin",            # eingebaute MinIO-Policy
+        "readwrite",               # eingebaute Policy ohne Bucket-Präfix
+        "other-readonly",          # Policy eines anderen Buckets
+        "data-backup-readwrite",   # anderer Bucket mit gemeinsamem Präfix
+        "data-admin",              # unbekannter Typ
+    ])
+    def test_detach_rejects_foreign_policy(self, client, policy):
+        with patch.object(main, "detach_policy") as detach:
+            res = client.delete(f"/api/buckets/data/policies/{policy}/users/admin", headers=CSRF)
+        assert res.status_code == 400
+        detach.assert_not_called()
+
 
 # ---------------------------------------------------------------------------
 # Argument-Injection (Werte, die mc als Flag lesen würde)
@@ -281,10 +294,18 @@ class TestArgumentInjection:
         assert res.status_code == 400
         create.assert_not_called()
 
-    def test_create_user_secret_starting_with_dash(self, client):
-        with patch.object(main, "create_user") as create:
+    def test_create_user_secret_starting_with_dash_is_allowed(self, client):
+        """Das Secret geht per stdin an mc, ein führendes '-' ist dort kein Flag."""
+        with patch.object(main, "create_user", return_value="") as create:
             res = client.post("/api/users", headers=CSRF,
                               json={"access_key": "alice", "secret_key": "--insecure-123"})
+        assert res.status_code == 200
+        create.assert_called_once_with("alice", "--insecure-123")
+
+    @pytest.mark.parametrize("secret", ["secret123\nmore", "secret123\r"])
+    def test_create_user_secret_with_newline(self, client, secret):
+        with patch.object(main, "create_user") as create:
+            res = client.post("/api/users", headers=CSRF, json={"access_key": "alice", "secret_key": secret})
         assert res.status_code == 400
         create.assert_not_called()
 

@@ -13,6 +13,7 @@ from mc_commands import (
     POLICY_TYPES,
     McError,
     attach_policy,
+    bucket_policy_name,
     change_password,
     create_bucket,
     create_user,
@@ -193,7 +194,7 @@ def _require_secret(secret: str, label: str):
     if len(secret) < MIN_SECRET_LENGTH:
         _fail(f"Fehler: {label} muss mindestens {MIN_SECRET_LENGTH} Zeichen lang sein.")
     if not is_valid_secret(secret):
-        _fail(f"Fehler: {label} darf nicht mit '-' beginnen.")
+        _fail(f"Fehler: {label} darf keinen Zeilenumbruch enthalten.")
 
 
 # Die Endpunkte sind bewusst synchron (def statt async def): mc läuft per
@@ -318,9 +319,12 @@ def bucket_policy_attach(name: str, body: PolicyAttach):
 
 @app.delete("/api/buckets/{name}/policies/{policy}/users/{user}")
 def bucket_policy_detach(name: str, policy: str, user: str):
-    _require_bucket(name)
+    """Löst nur die eigenen Policies dieses Buckets (<bucket>-<typ>), keine fremden wie consoleAdmin."""
+    name = _require_bucket(name)
     policy = _require_policy(policy)
     user = _require_user(user)
+    if policy not in {bucket_policy_name(name, t) for t in POLICY_TYPES}:
+        _fail(f"Fehler: Policy '{policy}' gehört nicht zu Bucket '{name}'.")
     detach_policy(policy, user)
     return _ok(f"Policy '{policy}' von Benutzer '{user}' entfernt.")
 
