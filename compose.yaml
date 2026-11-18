@@ -1,0 +1,46 @@
+# Start: docker compose --env-file redis-version.env up -d --build
+# redis-version.env liefert REDIS_VERSION für das Image-Tag. Die Zugangsdaten für MinIO
+# liest der App-Container aus .env (env_file), die bleibt außerhalb von Git.
+
+services:
+  minioaccess:
+    build:
+      context: .
+      args:
+        REVISION: ${REVISION:-unknown}
+    image: minioaccess:local
+    env_file:
+      - path: .env
+        required: true
+    ports:
+      - "${MINIOACCESS_PORT:-9002}:9002"
+    depends_on:
+      redis:
+        condition: service_healthy
+    # Wie im Cluster: read-only Root-Dateisystem, /tmp beschreibbar (MC_CONFIG_DIR=/tmp/.mc)
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+
+  redis:
+    image: redis:${REDIS_VERSION:?REDIS_VERSION fehlt, mit --env-file redis-version.env starten}
+    command: ["redis-server", "--appendonly", "yes"]
+    # Kein Port nach außen, erreichbar nur im Compose-Netz unter redis:6379
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+
+volumes:
+  redis-data:
