@@ -10,10 +10,11 @@ ENV PIP_DISABLE_PIP_VERSION_CHECK=1
 
 WORKDIR /app
 
-# mc wird seit dem Archivieren des Projekts nicht mehr von dl.min.io ausgeliefert (410 Gone).
-# Quelle sind die GitHub-Releases von minio/mc. Version und Prüfsummen stehen in mc-version.env,
-# ein ausgetauschtes Binary bricht den Build. Die Datei kommt per Bind-Mount herein: sie landet
-# in keinem Layer und die Werte erscheinen nicht als Build-Args in "docker history".
+# mc kommt aus dem gepflegten Fork pgsty/mc (minio/mc ist archiviert). Der Fork liefert ein
+# tar.gz mit dem Binary "mcli", das hier als /app/mc landet. Version und Prüfsummen der Archive
+# stehen in mc-version.env, ein ausgetauschtes Archiv bricht den Build. Die Datei kommt per
+# Bind-Mount herein: sie landet in keinem Layer und die Werte erscheinen nicht als Build-Args
+# in "docker history". LICENSE und NOTICE (AGPL-3.0) kommen mit ins Image.
 # Download mit Python statt curl, spart apt-get.
 RUN --mount=type=bind,source=mc-version.env,target=/tmp/mc-version.env \
     set -eu \
@@ -23,10 +24,14 @@ RUN --mount=type=bind,source=mc-version.env,target=/tmp/mc-version.env \
       arm64) MC_SHA256="$MC_SHA256_LINUX_ARM64" ;; \
       *) echo "Nicht unterstützte Architektur: $TARGETARCH" >&2; exit 1 ;; \
     esac \
-    && python -c "import sys, urllib.request; urllib.request.urlretrieve(sys.argv[1], '/app/mc')" \
-       "https://github.com/minio/mc/releases/download/${MC_VERSION}/mc.linux-${TARGETARCH:-amd64}.${MC_VERSION}" \
-    && echo "${MC_SHA256}  /app/mc" | sha256sum -c - \
-    && chmod 0755 /app/mc
+    && python -c "import sys, urllib.request; urllib.request.urlretrieve(sys.argv[1], '/tmp/mc.tar.gz')" \
+       "https://github.com/pgsty/mc/releases/download/${MC_VERSION}/mcli_${MC_ARCHIVE_VERSION}_linux_${TARGETARCH:-amd64}.tar.gz" \
+    && echo "${MC_SHA256}  /tmp/mc.tar.gz" | sha256sum -c - \
+    && mkdir -p /tmp/mc /app/licenses/mc \
+    && tar -xzf /tmp/mc.tar.gz -C /tmp/mc mcli LICENSE NOTICE \
+    && install -m 0755 /tmp/mc/mcli /app/mc \
+    && install -m 0644 /tmp/mc/LICENSE /tmp/mc/NOTICE /app/licenses/mc/ \
+    && rm -rf /tmp/mc /tmp/mc.tar.gz
 
 # Python-Abhängigkeiten in ein venv, nur fertige Wheels (kein Compiler im Build nötig)
 COPY requirements.txt .
@@ -66,6 +71,7 @@ WORKDIR /app
 # venv, mc und Anwendungscode gehören root: der App-User muss sie nur lesen und ausführen
 COPY --from=builder /opt/venv /opt/venv
 COPY --from=builder /app/mc /app/mc
+COPY --from=builder /app/licenses /app/licenses
 COPY main.py mc_commands.py /app/
 COPY static/ /app/static/
 

@@ -1,5 +1,5 @@
 # simple minio web manager for minio community edition
-* uses mc client for access to the admin api
+* uses the mc client for access to the admin api, from the maintained fork [pgsty/mc](https://github.com/pgsty/mc)
 * provides management of
   * users
   * buckets
@@ -39,11 +39,14 @@ uv run uvicorn main:app --host 0.0.0.0 --port 9002
 ./getclient.sh
 ```
 Downloads `mc` for the current OS and architecture (linux/darwin, amd64/arm64) to `./mc` and verifies its SHA-256 checksum.
-Version and checksums come from `mc-version.env`. Override the version with `MC_VERSION=RELEASE.… ./getclient.sh`;
-the checksum is then taken from the release's `.sha256sum` file.
+Version and checksums come from `mc-version.env`. To load another version, set both the release tag and the
+version in the archive name, e.g. `MC_VERSION=RELEASE.2026-11-09T00-00-00Z MC_ARCHIVE_VERSION=20261109000000.0.0 ./getclient.sh`;
+the checksum is then taken from the release's `mcli_<version>_checksums.txt`.
 
-The MinIO client project is archived: `dl.min.io` answers `410 Gone`, so `mc` is taken from the
-[GitHub releases of minio/mc](https://github.com/minio/mc/releases). The last release is `RELEASE.2025-08-13T08-35-41Z`.
+The original MinIO client [minio/mc](https://github.com/minio/mc) is archived and gets no more updates. `mc` therefore
+comes from [pgsty/mc](https://github.com/pgsty/mc/releases), a maintained fork by the team that also builds the
+`pgsty/minio` server image used in `compose.yaml`. Its releases are `tar.gz` archives with a binary named `mcli`,
+which `getclient.sh` and the Dockerfile install as `mc`.
 
 ## Docker build
 ```
@@ -52,10 +55,12 @@ docker build --build-arg REVISION=$(git rev-parse HEAD) -t minioweb .
 docker buildx build --platform linux/amd64,linux/arm64 -t minioweb .
 ```
 The `mc` version and the Linux checksums live in `mc-version.env`, which both the Dockerfile and `getclient.sh` read.
-To change the version, update all three values there (checksums come from the `.sha256sum` files of the release).
+To change the version, update all four values there: the release tag, the version in the archive name and the
+checksums of the two Linux archives from `mcli_<version>_checksums.txt` of the release.
 The file is committed and must only hold versions and checksums. Credentials go in `.env`, which stays out of git
 and out of the image.
-The image runs as non-root user `appuser` (UID 1000); app files and `mc` stay owned by root. `mc` keeps its config
+The image runs as non-root user `appuser` (UID 1000); app files and `mc` stay owned by root. The license and notice
+of `mc` (AGPL-3.0) are in `/app/licenses/mc/`. `mc` keeps its config
 under `/tmp/.mc`, so the container also runs with a read-only root filesystem (`--read-only --tmpfs /tmp`).
 
 ## Health endpoints
