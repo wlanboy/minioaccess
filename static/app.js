@@ -33,6 +33,9 @@ const ICONS = {
     refresh: '<path d="M21 12a9 9 0 1 1-2.64-6.36L21 8M21 3v5h-5"/>',
     check: '<path d="M20 6 9 17l-5-5"/>',
     alert: '<circle cx="12" cy="12" r="10"/><path d="M12 8v4M12 16h.01"/>',
+    sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>',
+    moon: '<path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>',
+    monitor: '<rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/>',
 };
 
 /** Nur feste SVG-Strings aus ICONS landen in innerHTML. */
@@ -42,8 +45,12 @@ function icon(name) {
     return span;
 }
 
-function button(label, { variant = "", iconName, onclick, type = "button", title } = {}) {
-    return h("button", { type, class: `btn ${variant}`.trim(), onclick, title, "aria-label": title },
+/**
+ * Button. `key` (data-key) identifiziert ihn über ein Neurendern hinweg,
+ * damit render() den Fokus nach einer Aktion wieder auf ihn setzen kann.
+ */
+function button(label, { variant = "", iconName, onclick, type = "button", title, key } = {}) {
+    return h("button", { type, class: `btn ${variant}`.trim(), onclick, title, "aria-label": title, "data-key": key },
         iconName && icon(iconName), label && h("span", null, label));
 }
 
@@ -57,6 +64,53 @@ async function busy(btn, fn) {
         btn.disabled = false;
         btn.classList.remove("loading");
     }
+}
+
+// ---------------------------------------------------------------------------
+// Formatierung
+// ---------------------------------------------------------------------------
+
+const POLICY_TYPES = [
+    { value: "readonly", label: "Lesen", hint: "GetObject, ListBucket" },
+    { value: "readwrite", label: "Lesen & Schreiben", hint: "s3:*" },
+    { value: "writeonly", label: "Schreiben", hint: "PutObject, Multipart" },
+];
+
+const BUCKET_POLICY_RE = new RegExp(`^(.+)-(${POLICY_TYPES.map((t) => t.value).join("|")})$`);
+
+/** Zerlegt eine von der App angelegte Policy `<bucket>-<typ>`, sonst null. */
+function parseBucketPolicy(policy) {
+    const m = BUCKET_POLICY_RE.exec(policy);
+    return m ? { bucket: m[1], type: m[2] } : null;
+}
+
+function typeLabel(type) {
+    return POLICY_TYPES.find((t) => t.value === type)?.label ?? type;
+}
+
+function formatDate(iso, withTime = false) {
+    const date = iso ? new Date(iso) : null;
+    if (!date || Number.isNaN(date.getTime())) return null;
+    return date.toLocaleString("de-DE", {
+        day: "2-digit", month: "2-digit", year: "numeric",
+        ...(withTime && { hour: "2-digit", minute: "2-digit" }),
+    });
+}
+
+function formatBytes(bytes) {
+    if (bytes == null) return "–";
+    const units = ["B", "KiB", "MiB", "GiB", "TiB", "PiB"];
+    let value = bytes;
+    let i = 0;
+    while (value >= 1024 && i < units.length - 1) {
+        value /= 1024;
+        i++;
+    }
+    return `${value.toLocaleString("de-DE", { maximumFractionDigits: i ? 1 : 0 })} ${units[i]}`;
+}
+
+function plural(n, one, many) {
+    return `${n} ${n === 1 ? one : many}`;
 }
 
 // ---------------------------------------------------------------------------
@@ -83,12 +137,15 @@ async function api(method, path, body) {
     return data;
 }
 
-/** Führt eine schreibende Aktion aus, zeigt das Ergebnis als Toast und lädt die Ansicht neu. */
-async function mutate(btn, method, path, body) {
+/**
+ * Führt eine schreibende Aktion aus, zeigt das Ergebnis als Toast und lädt die Ansicht neu.
+ * Danach bekommt das Element mit data-key `focus` den Fokus (Standard: der auslösende Button).
+ */
+async function mutate(btn, method, path, body, { focus = btn.dataset.key } = {}) {
     try {
         const data = await busy(btn, () => api(method, path, body));
         toast(data.message, data.warning ? "warning" : "success");
-        await render();
+        await render({ keepCache: true, focusKey: focus });
         return true;
     } catch (err) {
         toast(err.message, "error");
@@ -97,13 +154,43 @@ async function mutate(btn, method, path, body) {
 }
 
 // ---------------------------------------------------------------------------
+// Zustand pro Route (Suche, Filter), bleibt beim Neurendern erhalten
+// ---------------------------------------------------------------------------
+
+const routeStates = new Map();
+
+function viewState() {
+    const key = location.hash || "#/users";
+    if (!routeStates.has(key)) routeStates.set(key, { query: "", filter: "" });
+    return routeStates.get(key);
+}
+
+/** Größe und Objektanzahl (`mc du`) sind teuer. render() leert den Cache außer nach Aktionen. */
+const usageCache = new Map();
+
+function bucketDetail(bucket) {
+    if (!usageCache.has(bucket)) {
+        usageCache.set(bucket, api("GET", `/buckets/${enc(bucket)}`).catch((err) => {
+            usageCache.delete(bucket);
+            throw err;
+        }));
+    }
+    return usageCache.get(bucket);
+}
+
+// ---------------------------------------------------------------------------
 // Toasts & Dialog
 // ---------------------------------------------------------------------------
 
+/**
+ * Erfolgsmeldungen gehen in den role="status"-Container (höflich angesagt),
+ * Fehler und Warnungen in den role="alert"-Container (sofort angesagt).
+ */
 function toast(message, type = "info") {
     const el = h("div", { class: `toast toast-${type}` },
         icon(type === "success" ? "check" : "alert"), h("span", null, message));
-    document.getElementById("toasts").append(el);
+    const urgent = type === "error" || type === "warning";
+    document.getElementById(urgent ? "alerts" : "toasts").append(el);
     const remove = () => {
         el.classList.add("leaving");
         el.addEventListener("animationend", () => el.remove(), { once: true });
@@ -113,11 +200,39 @@ function toast(message, type = "info") {
 }
 
 /**
- * Modaler Dialog. Mit `input` wird ein Eingabefeld angezeigt und dessen Wert zurückgegeben,
- * sonst `true`. Abbruch ergibt `null`.
+ * Zeigt `form` im modalen Dialog. Ergibt `resultFn()`, wenn mit dem Button
+ * value="ok" abgeschickt wurde, sonst `null` (Abbrechen, Escape).
+ *
+ * Der Abbrechen-Button ist kein Submit-Button: Sonst wäre er der erste im
+ * Formular und Enter in einem Eingabefeld würde den Dialog abbrechen statt
+ * bestätigen. Beim Schließen setzt der Browser den Fokus zurück auf das
+ * Element, das den Dialog geöffnet hat.
  */
-function openDialog({ title, text, confirmLabel = "Bestätigen", danger = false, input }) {
+function showDialog(form, resultFn, initialFocus) {
     const dialog = document.getElementById("dialog");
+    dialog.replaceChildren(form);
+    return new Promise((resolve) => {
+        dialog.addEventListener("close", () => {
+            resolve(dialog.returnValue === "ok" ? resultFn() : null);
+        }, { once: true });
+        dialog.returnValue = "";
+        dialog.showModal();
+        (initialFocus ?? form.querySelector(".btn-ghost")).focus();
+    });
+}
+
+function dialogActions(okButton) {
+    const dialog = document.getElementById("dialog");
+    return h("div", { class: "dialog-actions" },
+        h("button", { type: "button", class: "btn btn-ghost", onclick: () => dialog.close("cancel") }, "Abbrechen"),
+        okButton);
+}
+
+/**
+ * Modaler Dialog. Mit `input` wird ein Eingabefeld angezeigt und dessen Wert zurückgegeben,
+ * sonst `true`. `list` zeigt zusätzlich eine Aufzählung unter dem Text. Abbruch ergibt `null`.
+ */
+function openDialog({ title, text, list, confirmLabel = "Bestätigen", danger = false, input }) {
     const field = input && h("input", {
         type: input.type ?? "text",
         placeholder: input.placeholder,
@@ -126,25 +241,51 @@ function openDialog({ title, text, confirmLabel = "Bestätigen", danger = false,
         autocomplete: "new-password",
     });
 
-    dialog.replaceChildren(h("form", { method: "dialog" },
+    const form = h("form", { method: "dialog" },
         h("h3", null, title),
         text && h("p", null, text),
+        list?.length > 0 && h("ul", { class: "dialog-list" }, list.map((item) => h("li", { class: "mono" }, item))),
         field && passwordField(field),
-        h("div", { class: "dialog-actions" },
-            h("button", { value: "cancel", class: "btn btn-ghost", formnovalidate: true }, "Abbrechen"),
-            h("button", { value: "ok", class: `btn ${danger ? "btn-danger" : "btn-primary"}` }, confirmLabel),
-        ),
-    ));
+        dialogActions(h("button", { value: "ok", class: `btn ${danger ? "btn-danger" : "btn-primary"}` }, confirmLabel)),
+    );
+    return showDialog(form, () => (field ? field.value : true), field);
+}
 
-    return new Promise((resolve) => {
-        dialog.addEventListener("close", () => {
-            if (dialog.returnValue !== "ok") resolve(null);
-            else resolve(field ? field.value : true);
-        }, { once: true });
-        dialog.returnValue = "";
-        dialog.showModal();
-        (field ?? dialog.querySelector(".btn-ghost")).focus();
-    });
+/**
+ * Rückfrage vor dem Löschen eines Buckets. Standard: nur leere Buckets (mc rb).
+ * Mit Häkchen wird der Inhalt mitgelöscht (rb --force); dann muss der Name
+ * eingetippt werden. `grants` ist die Zahl der Berechtigungen auf dem Bucket,
+ * die beim Löschen mit entfernt werden (null = unbekannt).
+ * Ergibt `{ force }` oder bei Abbruch `null`.
+ */
+function confirmBucketDelete(bucket, grants) {
+    const force = h("input", { type: "checkbox" });
+    const nameField = h("input", { placeholder: bucket, autocomplete: "off", spellcheck: "false" });
+    const nameRow = h("label", { class: "dialog-field", hidden: true },
+        h("span", null, "Zur Bestätigung den Bucket-Namen eingeben:"), nameField);
+    const ok = h("button", { value: "ok", class: "btn btn-danger" }, "Löschen");
+
+    const update = () => {
+        nameRow.hidden = !force.checked;
+        ok.disabled = force.checked && nameField.value !== bucket;
+    };
+    force.addEventListener("change", () => { update(); if (force.checked) nameField.focus(); });
+    nameField.addEventListener("input", update);
+
+    const form = h("form", { method: "dialog" },
+        h("h3", null, "Bucket löschen?"),
+        h("p", null, `„${bucket}“ wird nur gelöscht, wenn er leer ist.`),
+        h("p", null, grants === null
+            ? "Die Berechtigungen auf diesen Bucket werden mit entfernt."
+            : grants === 0
+                ? "Auf diesen Bucket sind keine Berechtigungen vergeben."
+                : `${plural(grants, "Berechtigung", "Berechtigungen")} auf diesen Bucket ${grants === 1 ? "wird" : "werden"} mit entfernt.`),
+        h("label", { class: "dialog-check" }, force,
+            h("span", null, "Inhalt mitlöschen (alle Objekte, nicht rückgängig zu machen)")),
+        nameRow,
+        dialogActions(ok),
+    );
+    return showDialog(form, () => ({ force: force.checked }));
 }
 
 // ---------------------------------------------------------------------------
@@ -171,61 +312,30 @@ function badge(text, variant) {
     return h("span", { class: `badge badge-${variant}` }, text);
 }
 
+function chips(values, className, max = Infinity) {
+    if (!values?.length) return h("span", { class: "muted" }, "–");
+    const shown = values.slice(0, max);
+    const rest = values.length - shown.length;
+    return h("div", { class: "chips" },
+        shown.map((v) => h("span", { class: `chip ${className}` }, v)),
+        rest > 0 && h("span", { class: "chip chip-more", title: values.slice(max).join(", ") }, `+${rest}`));
+}
+
+/** Suchfeld, das seinen Wert im Zustand der Route hält. `onInput` filtert neu. */
 function searchInput(placeholder, onInput) {
+    const state = viewState();
     return h("label", { class: "search" }, icon("search"),
-        h("input", { type: "search", placeholder, oninput: (e) => onInput(e.target.value.trim().toLowerCase()) }));
+        h("input", {
+            type: "search", placeholder, value: state.query, "aria-label": placeholder, "data-key": "search",
+            oninput: (e) => { state.query = e.target.value; onInput(); },
+        }));
+}
+
+function currentQuery() {
+    return viewState().query.trim().toLowerCase();
 }
 
 /** Passwortfeld mit Anzeigen- und Generieren-Button. */
-/**
- * Rückfrage vor dem Löschen eines Buckets. Standard: nur leere Buckets (mc rb).
- * Mit Häkchen wird der Inhalt mitgelöscht (rb --force); dann muss der Name
- * eingetippt werden. `grants` ist die Zahl der Berechtigungen auf dem Bucket,
- * die beim Löschen mit entfernt werden (null = unbekannt).
- * Ergibt `{ force }` oder bei Abbruch `null`.
- */
-function confirmBucketDelete(bucket, grants) {
-    const dialog = document.getElementById("dialog");
-    const force = h("input", { type: "checkbox" });
-    const nameField = h("input", { placeholder: bucket, autocomplete: "off", spellcheck: "false" });
-    const nameRow = h("label", { class: "dialog-field", hidden: true },
-        h("span", null, "Zur Bestätigung den Bucket-Namen eingeben:"), nameField);
-    const ok = h("button", { value: "ok", class: "btn btn-danger" }, "Löschen");
-
-    const update = () => {
-        nameRow.hidden = !force.checked;
-        ok.disabled = force.checked && nameField.value !== bucket;
-    };
-    force.addEventListener("change", () => { update(); if (force.checked) nameField.focus(); });
-    nameField.addEventListener("input", update);
-
-    dialog.replaceChildren(h("form", { method: "dialog" },
-        h("h3", null, "Bucket löschen?"),
-        h("p", null, `„${bucket}“ wird nur gelöscht, wenn er leer ist.`),
-        h("p", null, grants === null
-            ? "Die Berechtigungen auf diesen Bucket werden mit entfernt."
-            : grants === 0
-                ? "Auf diesen Bucket sind keine Berechtigungen vergeben."
-                : `${grants} Berechtigung${grants === 1 ? "" : "en"} auf diesen Bucket ${grants === 1 ? "wird" : "werden"} mit entfernt.`),
-        h("label", { class: "dialog-check" }, force,
-            h("span", null, "Inhalt mitlöschen (alle Objekte, nicht rückgängig zu machen)")),
-        nameRow,
-        h("div", { class: "dialog-actions" },
-            h("button", { value: "cancel", class: "btn btn-ghost", formnovalidate: true }, "Abbrechen"),
-            ok,
-        ),
-    ));
-
-    return new Promise((resolve) => {
-        dialog.addEventListener("close", () => {
-            resolve(dialog.returnValue === "ok" ? { force: force.checked } : null);
-        }, { once: true });
-        dialog.returnValue = "";
-        dialog.showModal();
-        dialog.querySelector(".btn-ghost").focus();
-    });
-}
-
 function passwordField(input) {
     const toggle = button("", {
         variant: "btn-ghost btn-icon", iconName: "eye", title: "Anzeigen",
@@ -245,31 +355,82 @@ function randomSecret(length = 24) {
 }
 
 /**
+ * Button, der unter der Tabellenzeile `tr` eine Detailzeile auf- und zuklappt.
+ * `load()` liefert deren Inhalt (Promise) und wird bei jedem Aufklappen aufgerufen.
+ */
+function expandToggle(tr, colspan, label, load) {
+    let detail = null;
+    const btn = button("", { variant: "btn-ghost btn-icon btn-expand", iconName: "chevron", title: label });
+    btn.setAttribute("aria-expanded", "false");
+    btn.addEventListener("click", async () => {
+        if (detail?.isConnected) {
+            detail.remove();
+            btn.setAttribute("aria-expanded", "false");
+            return;
+        }
+        const cell = h("td", { colspan }, h("p", { class: "muted" }, "Lade …"));
+        detail = h("tr", { class: "detail-row" }, cell);
+        tr.after(detail);
+        btn.setAttribute("aria-expanded", "true");
+        try {
+            cell.replaceChildren(await load());
+        } catch (err) {
+            cell.replaceChildren(h("p", { class: "muted" }, err.message));
+        }
+    });
+    return btn;
+}
+
+/**
  * Tabelle mit Suchfeld. `columns`: [{ label, render(row), class }].
  * `match(row)` liefert den durchsuchbaren Text einer Zeile.
+ * `filter`: optionale Auswahlliste neben der Suche, { label, options: [{ value, label, test(row) }] }.
+ * `expand`: optional { label, load(row) }, macht Zeilen aufklappbar.
+ * Suchbegriff und Filter stehen im Zustand der Route und überleben ein Neurendern.
  */
-function dataTable({ title, columns, rows, empty, emptyIcon, match }) {
+function dataTable({ title, columns, rows, empty, emptyIcon, match, filter, expand }) {
+    const state = viewState();
+    const colspan = columns.length + (expand ? 1 : 0);
     const tbody = h("tbody");
-    const fill = (query) => {
-        const visible = rows.filter((r) => !query || match(r).toLowerCase().includes(query));
-        tbody.replaceChildren(...visible.map((row) =>
-            h("tr", null, columns.map((c) => h("td", { class: c.class, "data-label": c.label }, c.render(row))))));
+
+    const renderRow = (row) => {
+        const tr = h("tr");
+        if (expand) {
+            tr.append(h("td", { class: "expand" }, expandToggle(tr, colspan, expand.label, () => expand.load(row))));
+        }
+        tr.append(...columns.map((c) => h("td", { class: c.class, "data-label": c.label }, c.render(row))));
+        return tr;
+    };
+
+    const fill = () => {
+        const query = currentQuery();
+        const test = filter?.options.find((o) => o.value === state.filter)?.test;
+        const visible = rows.filter((r) =>
+            (!query || match(r).toLowerCase().includes(query)) && (!test || test(r)));
+        tbody.replaceChildren(...visible.map(renderRow));
         if (!visible.length) {
-            tbody.append(h("tr", null, h("td", { colspan: columns.length, class: "no-match" }, "Keine Treffer.")));
+            tbody.append(h("tr", null, h("td", { colspan, class: "no-match" }, "Keine Treffer.")));
         }
     };
-    fill("");
+    fill();
+
+    const filterSelect = filter && h("select", {
+        "aria-label": filter.label, "data-key": "filter",
+        onchange: (e) => { state.filter = e.target.value; fill(); },
+    }, filter.options.map((o) => h("option", { value: o.value, selected: o.value === state.filter }, o.label)));
 
     const head = h("div", { class: "card-head" },
         h("h2", { class: "card-title" }, title, h("span", { class: "count" }, rows.length)),
-        rows.length > 0 && searchInput("Suchen …", fill));
+        rows.length > 0 && h("div", { class: "card-tools" }, filterSelect, searchInput("Suchen …", fill)));
 
     if (!rows.length) return h("section", { class: "card" }, head, emptyState(emptyIcon, empty));
 
     return h("section", { class: "card" }, head,
         h("div", { class: "table-wrap" },
             h("table", null,
-                h("thead", null, h("tr", null, columns.map((c) => h("th", { class: c.class }, c.label)))),
+                h("thead", null, h("tr", null,
+                    expand && h("th", { class: "expand" }, h("span", { class: "sr-only" }, "Details")),
+                    columns.map((c) => h("th", { class: c.class }, c.label)))),
                 tbody)));
 }
 
@@ -284,11 +445,39 @@ function skeleton() {
 // Ansichten
 // ---------------------------------------------------------------------------
 
+/** Policies eines Users als Chips. Bucket-Policies verlinken auf die Bucket-Seite. */
+function userPolicyChips(policies, bucketNames) {
+    if (!policies?.length) return h("span", { class: "muted" }, "–");
+    return h("div", { class: "chips" }, policies.map((policy) => {
+        const parsed = parseBucketPolicy(policy);
+        if (parsed && bucketNames.has(parsed.bucket)) {
+            return h("a", { href: `#/bucket/${enc(parsed.bucket)}`, class: "chip chip-link", title: `Policy ${policy}` },
+                `${parsed.bucket} · ${typeLabel(parsed.type)}`);
+        }
+        return h("span", { class: "chip" }, policy);
+    }));
+}
+
+const USER_FILTER = {
+    label: "Status-Filter",
+    options: [
+        { value: "", label: "Alle" },
+        { value: "enabled", label: "Nur aktive", test: (u) => u.enabled },
+        { value: "disabled", label: "Nur deaktivierte", test: (u) => !u.enabled },
+    ],
+};
+
 async function usersView() {
-    const users = await api("GET", "/users");
+    const [users, buckets] = await Promise.all([
+        api("GET", "/users"),
+        api("GET", "/buckets").catch(() => []), // nur für die Links, die Seite geht auch ohne
+    ]);
+    const bucketNames = new Set(buckets.map((b) => b.name));
     const active = users.filter((u) => u.enabled).length;
 
-    const name = h("input", { name: "access_key", placeholder: "Benutzername", required: true, autocomplete: "off" });
+    const name = h("input", {
+        name: "access_key", placeholder: "Benutzername", required: true, autocomplete: "off", "data-key": "user-name",
+    });
     const secret = h("input", {
         name: "secret_key", type: "password", placeholder: "Passwort (min. 12 Zeichen)",
         required: true, minlength: 12, autocomplete: "new-password",
@@ -298,7 +487,8 @@ async function usersView() {
         class: "inline-form",
         onsubmit: async (e) => {
             e.preventDefault();
-            await mutate(submit, "POST", "/users", { access_key: name.value, secret_key: secret.value });
+            await mutate(submit, "POST", "/users", { access_key: name.value, secret_key: secret.value },
+                { focus: "user-name" });
         },
     }, name, passwordField(secret), submit);
 
@@ -310,24 +500,26 @@ async function usersView() {
             rows: users,
             empty: "Noch keine Benutzer angelegt.",
             emptyIcon: "key",
-            match: (u) => u.name,
+            match: (u) => [u.name, ...(u.policies ?? [])].join(" "),
+            filter: USER_FILTER,
             columns: [
                 { label: "Name", render: (u) => h("span", { class: "mono strong" }, u.name) },
                 {
                     label: "Status",
                     render: (u) => u.enabled ? badge("aktiv", "success") : badge("deaktiviert", "warning"),
                 },
+                { label: "Berechtigungen", render: (u) => userPolicyChips(u.policies, bucketNames) },
                 {
                     label: "", class: "actions",
                     render: (u) => {
                         const path = `/users/${enc(u.name)}`;
-                        const toggle = u.enabled
-                            ? button("Deaktivieren", { variant: "btn-ghost", iconName: "power",
-                                onclick: () => mutate(toggle, "POST", `${path}/disable`) })
-                            : button("Aktivieren", { variant: "btn-ghost", iconName: "power",
-                                onclick: () => mutate(toggle, "POST", `${path}/enable`) });
+                        const key = `user:${u.name}`;
+                        const toggle = button(u.enabled ? "Deaktivieren" : "Aktivieren", {
+                            variant: "btn-ghost", iconName: "power", key: `${key}:toggle`,
+                            onclick: () => mutate(toggle, "POST", `${path}/${u.enabled ? "disable" : "enable"}`),
+                        });
                         const pw = button("", {
-                            variant: "btn-ghost btn-icon", iconName: "key", title: "Passwort ändern",
+                            variant: "btn-ghost btn-icon", iconName: "key", title: "Passwort ändern", key: `${key}:pw`,
                             onclick: async () => {
                                 const value = await openDialog({
                                     title: "Passwort ändern",
@@ -339,14 +531,14 @@ async function usersView() {
                             },
                         });
                         const del = button("", {
-                            variant: "btn-ghost btn-icon danger", iconName: "trash", title: "Löschen",
+                            variant: "btn-ghost btn-icon danger", iconName: "trash", title: "Löschen", key: `${key}:del`,
                             onclick: async () => {
                                 const ok = await openDialog({
                                     title: "Benutzer löschen?",
                                     text: `„${u.name}“ wird endgültig entfernt.`,
                                     confirmLabel: "Löschen", danger: true,
                                 });
-                                if (ok) await mutate(del, "DELETE", path);
+                                if (ok) await mutate(del, "DELETE", path, undefined, { focus: "search" });
                             },
                         });
                         return [toggle, pw, del];
@@ -361,7 +553,7 @@ async function bucketsView() {
     const buckets = await api("GET", "/buckets");
 
     const name = h("input", {
-        name: "name", placeholder: "bucket-name", required: true, autocomplete: "off",
+        name: "name", placeholder: "bucket-name", required: true, autocomplete: "off", "data-key": "bucket-name",
         pattern: "[a-z0-9][a-z0-9.\\-]{1,61}[a-z0-9]",
         title: "3–63 Zeichen: Kleinbuchstaben, Ziffern, Punkt und Bindestrich",
     });
@@ -370,16 +562,17 @@ async function bucketsView() {
         class: "inline-form",
         onsubmit: async (e) => {
             e.preventDefault();
-            await mutate(submit, "POST", "/buckets", { name: name.value });
+            await mutate(submit, "POST", "/buckets", { name: name.value }, { focus: "bucket-name" });
         },
     }, name, submit);
 
     const grid = h("div", { class: "bucket-grid" });
-    const fill = (query) => {
+    const fill = () => {
+        const query = currentQuery();
         const visible = buckets.filter((b) => !query || b.name.toLowerCase().includes(query));
-        grid.replaceChildren(...visible.map(({ name: b }) => {
+        grid.replaceChildren(...visible.map(({ name: b, created }) => {
             const del = button("", {
-                variant: "btn-ghost btn-icon danger", iconName: "trash", title: "Löschen",
+                variant: "btn-ghost btn-icon danger", iconName: "trash", title: `Bucket ${b} löschen`,
                 onclick: async (e) => {
                     e.preventDefault();
                     const grants = await api("GET", `/buckets/${enc(b)}/policies`)
@@ -387,20 +580,23 @@ async function bucketsView() {
                     const choice = await confirmBucketDelete(b, grants);
                     if (choice) {
                         const query = choice.force ? "?force=true" : "";
-                        await mutate(del, "DELETE", `/buckets/${enc(b)}${query}`);
+                        await mutate(del, "DELETE", `/buckets/${enc(b)}${query}`, undefined, { focus: "search" });
                     }
                 },
             });
+            const date = formatDate(created);
             return h("div", { class: "bucket-tile" },
                 h("a", { href: `#/bucket/${enc(b)}`, class: "bucket-link" },
                     h("span", { class: "bucket-icon" }, icon("bucket")),
-                    h("span", { class: "bucket-name mono" }, b),
+                    h("span", { class: "bucket-text" },
+                        h("span", { class: "bucket-name mono" }, b),
+                        date && h("span", { class: "bucket-date", title: formatDate(created, true) }, `erstellt ${date}`)),
                     icon("chevron")),
                 del);
         }));
         if (!visible.length) grid.append(h("p", { class: "no-match" }, "Keine Treffer."));
     };
-    fill("");
+    fill();
 
     return [
         pageHeader("Buckets", `${buckets.length} Buckets`),
@@ -413,50 +609,95 @@ async function bucketsView() {
     ];
 }
 
-const POLICY_TYPES = [
-    { value: "readonly", label: "Lesen", hint: "GetObject, ListBucket" },
-    { value: "readwrite", label: "Lesen & Schreiben", hint: "s3:*" },
-    { value: "writeonly", label: "Schreiben", hint: "PutObject, Multipart" },
-];
+/** Erstellungsdatum, Größe und Objektanzahl. Lädt nach, damit die Seite nicht auf `mc du` wartet. */
+function bucketStats(bucket) {
+    const value = () => h("span", { class: "stat-value" }, "…");
+    const created = value();
+    const size = value();
+    const objects = value();
+    const note = h("p", { class: "muted", hidden: true });
+    const stat = (label, el) => h("div", { class: "stat" }, h("span", { class: "label" }, label), el);
+
+    bucketDetail(bucket).then((d) => {
+        created.textContent = formatDate(d.created, true) ?? "–";
+        size.textContent = formatBytes(d.size);
+        objects.textContent = (d.objects ?? 0).toLocaleString("de-DE");
+    }, (err) => {
+        for (const el of [created, size, objects]) el.textContent = "–";
+        note.textContent = err.message;
+        note.hidden = false;
+    });
+
+    return card("Übersicht",
+        h("div", { class: "stats" }, stat("Erstellt", created), stat("Größe", size), stat("Objekte", objects)),
+        note);
+}
 
 async function bucketView(bucket) {
     const [policies, users] = await Promise.all([
         api("GET", `/buckets/${enc(bucket)}/policies`),
         api("GET", "/users"),
     ]);
+    const typeOf = (policy) => policy.slice(bucket.length + 1);
+    const bucketPath = `/buckets/${enc(bucket)}/policies`;
+
+    // Aktuelle Zugriffsarten pro User (mehrere nur bei Altlasten von vor 2.1)
+    const access = new Map();
+    for (const p of policies) access.set(p.user, [...(access.get(p.user) ?? []), typeOf(p.policy)]);
 
     const userSelect = h("select", { name: "user", required: true },
         h("option", { value: "", disabled: true, selected: true }, "Benutzer wählen …"),
-        users.map((u) => h("option", { value: u.name }, u.name)));
+        users.map((u) => h("option", { value: u.name },
+            access.has(u.name) ? `${u.name} (${access.get(u.name).map(typeLabel).join(", ")})` : u.name)));
 
-    const segmented = h("div", { class: "segmented", role: "radiogroup" },
+    const segmented = h("div", { class: "segmented", role: "radiogroup", "aria-label": "Zugriff" },
         POLICY_TYPES.map((t, i) => h("label", null,
             h("input", { type: "radio", name: "policy_type", value: t.value, checked: i === 0 }),
             h("span", null, h("strong", null, t.label), h("small", null, t.hint)))));
 
     const submit = button("Berechtigung setzen", { variant: "btn-primary", iconName: "plus", type: "submit" });
+    const submitLabel = submit.lastChild;
+
+    // Hat der gewählte User schon Zugriff, dessen Art vorwählen: Der Button ersetzt sie dann.
+    userSelect.addEventListener("change", () => {
+        const current = access.get(userSelect.value);
+        submitLabel.textContent = current ? "Zugriff ändern" : "Berechtigung setzen";
+        if (current) {
+            const radio = segmented.querySelector(`input[value="${CSS.escape(current[0])}"]`);
+            if (radio) radio.checked = true;
+        }
+    });
+
     const form = h("form", {
         class: "stack-form",
         onsubmit: async (e) => {
             e.preventDefault();
             const policyType = new FormData(form).get("policy_type");
-            await mutate(submit, "POST", `/buckets/${enc(bucket)}/policies`,
-                { user: userSelect.value, policy_type: policyType });
+            await mutate(submit, "POST", bucketPath, { user: userSelect.value, policy_type: policyType });
         },
     },
     h("div", { class: "field" }, h("span", { class: "label" }, "Benutzer"), userSelect),
     h("div", { class: "field" }, h("span", { class: "label" }, "Zugriff"), segmented),
     h("div", null, submit));
 
-    const policyBadge = (policy) => {
-        const type = policy.slice(bucket.length + 1);
-        const variant = { readonly: "info", readwrite: "accent", writeonly: "warning" }[type] ?? "neutral";
-        return h("span", { class: "policy-cell" }, badge(type || policy, variant), h("span", { class: "mono muted" }, policy));
+    /** Zugriffsart direkt in der Zeile ändern (ersetzt die bisherige Policy, siehe set_bucket_access). */
+    const accessSelect = (p) => {
+        const type = typeOf(p.policy);
+        const select = h("select", {
+            class: "access-select", "aria-label": `Zugriff für ${p.user}`, "data-key": `access:${p.user}:${p.policy}`,
+            onchange: async () => {
+                const ok = await mutate(select, "POST", bucketPath, { user: p.user, policy_type: select.value },
+                    { focus: `access:${p.user}:${bucket}-${select.value}` });
+                if (!ok) select.value = type;
+            },
+        }, POLICY_TYPES.map((t) => h("option", { value: t.value, selected: t.value === type }, t.label)));
+        return h("span", { class: "policy-cell" }, select, h("span", { class: "mono muted" }, p.policy));
     };
 
     return [
         h("a", { href: "#/buckets", class: "back" }, icon("arrowLeft"), "Buckets"),
         pageHeader(bucket, "Bucket-Berechtigungen"),
+        bucketStats(bucket),
         dataTable({
             title: "Aktuelle Berechtigungen",
             rows: policies,
@@ -465,7 +706,7 @@ async function bucketView(bucket) {
             match: (p) => `${p.user} ${p.policy}`,
             columns: [
                 { label: "Benutzer", render: (p) => h("span", { class: "mono strong" }, p.user) },
-                { label: "Policy", render: (p) => policyBadge(p.policy) },
+                { label: "Zugriff", render: accessSelect },
                 {
                     label: "", class: "actions",
                     render: (p) => {
@@ -478,8 +719,8 @@ async function bucketView(bucket) {
                                     confirmLabel: "Entfernen", danger: true,
                                 });
                                 if (ok) {
-                                    await mutate(btn, "DELETE",
-                                        `/buckets/${enc(bucket)}/policies/${enc(p.policy)}/users/${enc(p.user)}`);
+                                    await mutate(btn, "DELETE", `${bucketPath}/${enc(p.policy)}/users/${enc(p.user)}`,
+                                        undefined, { focus: "search" });
                                 }
                             },
                         });
@@ -493,13 +734,19 @@ async function bucketView(bucket) {
     ];
 }
 
-function chips(values, className) {
-    if (!values?.length) return h("span", { class: "muted" }, "–");
-    return h("div", { class: "chips" }, values.map((v) => h("span", { class: `chip ${className}` }, v)));
-}
-
 async function policiesView() {
     const policies = await api("GET", "/policies");
+
+    const documents = new Map();
+    const loadDocument = (name) => {
+        if (!documents.has(name)) {
+            documents.set(name, api("GET", `/policies/${enc(name)}`).then(
+                (p) => h("pre", { class: "json" }, JSON.stringify(p.document, null, 2)),
+                (err) => { documents.delete(name); throw err; }));
+        }
+        // Der <pre> darf nur an einer Stelle hängen, deshalb eine Kopie.
+        return documents.get(name).then((pre) => pre.cloneNode(true));
+    };
 
     return [
         pageHeader("Policies", `${policies.length} Policies`),
@@ -508,7 +755,8 @@ async function policiesView() {
             rows: policies,
             empty: "Keine Policies gefunden.",
             emptyIcon: "shield",
-            match: (p) => [p.name, ...p.actions, ...p.resources].join(" "),
+            match: (p) => [p.name, ...p.actions, ...p.resources, ...(p.users ?? [])].join(" "),
+            expand: { label: "JSON-Dokument anzeigen", load: (p) => loadDocument(p.name) },
             columns: [
                 {
                     label: "Name",
@@ -516,21 +764,31 @@ async function policiesView() {
                         h("span", { class: "mono strong" }, p.name),
                         p.builtin && badge("System", "neutral")),
                 },
+                { label: "Benutzer", render: (p) => chips(p.users, "", 3) },
                 { label: "Actions", render: (p) => chips(p.actions, "chip-action") },
                 { label: "Resources", render: (p) => chips(p.resources, "chip-resource") },
                 {
                     label: "", class: "actions",
                     render: (p) => {
                         if (p.builtin) return null;
+                        const users = p.users ?? [];
                         const del = button("", {
                             variant: "btn-ghost btn-icon danger", iconName: "trash", title: "Löschen",
                             onclick: async () => {
                                 const ok = await openDialog({
                                     title: "Policy löschen?",
-                                    text: `„${p.name}“ wird entfernt.`,
-                                    confirmLabel: "Löschen", danger: true,
+                                    text: users.length
+                                        ? `„${p.name}“ ist ${plural(users.length, "Benutzer", "Benutzern")} zugeordnet. `
+                                          + "Diese Zuordnungen werden vor dem Löschen gelöst:"
+                                        : `„${p.name}“ wird entfernt.`,
+                                    list: users,
+                                    confirmLabel: users.length ? "Lösen und löschen" : "Löschen",
+                                    danger: true,
                                 });
-                                if (ok) await mutate(del, "DELETE", `/policies/${enc(p.name)}`);
+                                if (!ok) return;
+                                const query = users.length ? "?detach=true" : "";
+                                await mutate(del, "DELETE", `/policies/${enc(p.name)}${query}`, undefined,
+                                    { focus: "search" });
                             },
                         });
                         return del;
@@ -539,6 +797,52 @@ async function policiesView() {
             ],
         }),
     ];
+}
+
+// ---------------------------------------------------------------------------
+// Theme
+// ---------------------------------------------------------------------------
+
+const THEMES = [
+    { value: "system", label: "System", icon: "monitor" },
+    { value: "light", label: "Hell", icon: "sun" },
+    { value: "dark", label: "Dunkel", icon: "moon" },
+];
+
+function currentTheme() {
+    return THEMES.find((t) => t.value === document.documentElement.dataset.theme) ?? THEMES[0];
+}
+
+/** Gespeicherte Wahl in localStorage, „System“ löscht sie (dann gilt prefers-color-scheme). */
+function setTheme(value) {
+    const root = document.documentElement;
+    if (value === "system") delete root.dataset.theme;
+    else root.dataset.theme = value;
+    try {
+        if (value === "system") localStorage.removeItem("theme");
+        else localStorage.setItem("theme", value);
+    } catch {
+        // localStorage gesperrt: Wahl gilt nur bis zum Neuladen.
+    }
+    updateThemeToggle();
+}
+
+function updateThemeToggle() {
+    const btn = document.getElementById("theme-toggle");
+    const current = currentTheme();
+    const next = THEMES[(THEMES.indexOf(current) + 1) % THEMES.length];
+    btn.replaceChildren(icon(current.icon), h("span", null, `Design: ${current.label}`));
+    btn.setAttribute("aria-label", `Design: ${current.label}. Wechseln zu ${next.label}`);
+    btn.title = `Wechseln zu ${next.label}`;
+}
+
+function initThemeToggle() {
+    const btn = document.getElementById("theme-toggle");
+    btn.addEventListener("click", () => {
+        const current = currentTheme();
+        setTheme(THEMES[(THEMES.indexOf(current) + 1) % THEMES.length].value);
+    });
+    updateThemeToggle();
 }
 
 // ---------------------------------------------------------------------------
@@ -558,19 +862,28 @@ function parseRoute() {
 
 let renderToken = 0;
 
-async function render() {
+/**
+ * Baut die Ansicht der aktuellen Route. Nach einer Aktion (`keepCache`) bleiben
+ * Scrollposition und `mc du`-Ergebnisse erhalten, und `focusKey` bestimmt, welches
+ * Element (data-key) den Fokus bekommt. Suchbegriff und Filter hält viewState().
+ */
+async function render({ keepCache = false, focusKey } = {}) {
     const token = ++renderToken;
     const route = parseRoute();
     const main = document.getElementById("view");
+    if (!keepCache) usageCache.clear();
 
     for (const link of document.querySelectorAll(".nav a")) {
         link.classList.toggle("active", link.dataset.route === route.nav);
     }
 
     // Skelett nur beim Seitenwechsel, nicht beim Neuladen nach einer Aktion
-    if (main.dataset.route !== location.hash) {
+    const sameRoute = main.dataset.route === location.hash;
+    const scrollY = window.scrollY;
+    if (!sameRoute) {
         main.dataset.route = location.hash;
         main.replaceChildren(skeleton());
+        window.scrollTo(0, 0);
     }
 
     try {
@@ -584,7 +897,11 @@ async function render() {
             h("div", null, h("h2", null, "Laden fehlgeschlagen"), h("p", { class: "muted" }, err.message)),
             button("Erneut versuchen", { variant: "btn-primary", iconName: "refresh", onclick: () => render() })));
     }
+
+    if (sameRoute) window.scrollTo(0, scrollY);
+    if (focusKey) main.querySelector(`[data-key="${CSS.escape(focusKey)}"]`)?.focus({ preventScroll: true });
 }
 
-window.addEventListener("hashchange", render);
+window.addEventListener("hashchange", () => render());
+initThemeToggle();
 render();

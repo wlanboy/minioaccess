@@ -33,6 +33,7 @@ from mc_commands import (
     list_policies,
     list_policy_details,
     list_users,
+    policy_users,
     remove_bucket_policies,
     set_bucket_access,
 )
@@ -117,6 +118,11 @@ async def security_headers(request: Request, call_next):
     response = await call_next(request)
     for name, value in SECURITY_HEADERS.items():
         response.headers.setdefault(name, value)
+    # Frontend-Dateien ohne Cache-Busting: Der Browser fragt bei jedem Laden per
+    # ETag nach (304, wenn unverändert). Sonst trifft nach einem Update ein altes
+    # app.js auf die neue API.
+    if not request.url.path.startswith("/api/"):
+        response.headers.setdefault("Cache-Control", "no-cache")
     return response
 
 
@@ -373,9 +379,20 @@ def policies_detail(name: str):
 
 
 @app.delete("/api/policies/{name}")
-def policies_delete(name: str):
+def policies_delete(name: str, detach: bool = False):
+    """Lehnt zugeordnete Policies mit 409 ab, außer mit ?detach=true (dann erst lösen, dann löschen)."""
     name = _require_policy(name)
+    users = policy_users().get(name, [])
+    if users and not detach:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Fehler: Policy '{name}' ist noch zugeordnet: {', '.join(users)}.",
+        )
+    for user in users:
+        detach_policy(name, user)
     delete_policy(name)
+    if users:
+        return _ok(f"Policy '{name}' von {len(users)} Benutzer(n) gelöst und gelöscht.")
     return _ok(f"Policy '{name}' gelöscht.")
 
 

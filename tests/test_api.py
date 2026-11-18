@@ -29,6 +29,25 @@ def test_index_serves_static_html(client):
 def test_static_assets(client):
     assert client.get("/app.js").status_code == 200
     assert client.get("/style.css").status_code == 200
+    assert client.get("/theme.js").status_code == 200
+
+
+@pytest.mark.parametrize("path", ["/", "/app.js", "/style.css", "/theme.js"])
+def test_static_no_cache(client, path):
+    """Browser muss nach einem Update per ETag nachfragen statt alte Dateien zu nutzen."""
+    res = client.get(path)
+    assert res.headers["cache-control"] == "no-cache"
+    assert "etag" in res.headers
+
+
+def test_static_not_modified(client):
+    etag = client.get("/app.js").headers["etag"]
+    assert client.get("/app.js", headers={"If-None-Match": etag}).status_code == 304
+
+
+def test_api_without_static_cache_header(client):
+    with patch.object(main, "list_users", return_value=[]):
+        assert "cache-control" not in client.get("/api/users").headers
 
 
 # ---------------------------------------------------------------------------
@@ -420,6 +439,54 @@ class TestDetails:
         ):
             assert client.get("/api/policies/nope").status_code == 404
         get.assert_not_called()
+
+    def test_delete_unassigned_policy(self, client):
+        with (
+            patch.object(main, "policy_users", return_value={"other": ["bob"]}),
+            patch.object(main, "detach_policy") as detach,
+            patch.object(main, "delete_policy") as delete,
+        ):
+            res = client.delete("/api/policies/data-readonly", headers=CSRF)
+        assert res.status_code == 200
+        detach.assert_not_called()
+        delete.assert_called_once_with("data-readonly")
+
+    def test_delete_assigned_policy_rejected(self, client):
+        with (
+            patch.object(main, "policy_users", return_value={"data-readonly": ["anna", "bob"]}),
+            patch.object(main, "detach_policy") as detach,
+            patch.object(main, "delete_policy") as delete,
+        ):
+            res = client.delete("/api/policies/data-readonly", headers=CSRF)
+        assert res.status_code == 409
+        assert "anna, bob" in res.json()["detail"]
+        detach.assert_not_called()
+        delete.assert_not_called()
+
+    def test_delete_assigned_policy_with_detach(self, client):
+        calls = []
+        with (
+            patch.object(main, "policy_users", return_value={"data-readonly": ["anna", "bob"]}),
+            patch.object(main, "detach_policy", side_effect=lambda p, u: calls.append(("detach", p, u))),
+            patch.object(main, "delete_policy", side_effect=lambda p: calls.append(("delete", p))),
+        ):
+            res = client.delete("/api/policies/data-readonly?detach=true", headers=CSRF)
+        assert res.status_code == 200
+        assert calls == [
+            ("detach", "data-readonly", "anna"),
+            ("detach", "data-readonly", "bob"),
+            ("delete", "data-readonly"),
+        ]
+
+    def test_delete_policy_stops_on_detach_error(self, client):
+        with (
+            patch.object(main, "policy_users", return_value={"data-readonly": ["anna"]}),
+            patch.object(main, "detach_policy", side_effect=McError("kaputt")),
+            patch.object(main, "delete_policy") as delete,
+        ):
+            res = client.delete("/api/policies/data-readonly?detach=true", headers=CSRF)
+        assert res.status_code >= 400
+        delete.assert_not_called()
 
     def test_policy_detail_invalid(self, client):
         with patch.object(main, "list_policies") as policies:

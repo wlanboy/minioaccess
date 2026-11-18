@@ -3,10 +3,11 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <meta name="color-scheme" content="dark">
+    <meta name="color-scheme" content="light dark">
     <title>MinIO Admin</title>
     <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><rect width='24' height='24' rx='6' fill='%23c72e49'/><path d='M7 17V7l5 6 5-6v10' stroke='white' stroke-width='2' fill='none' stroke-linecap='round' stroke-linejoin='round'/></svg>">
     <link rel="stylesheet" href="/style.css">
+    <script src="/theme.js"></script>
     <script src="/app.js" defer></script>
 </head>
 <body>
@@ -34,11 +35,15 @@
                 Policies
             </a>
         </nav>
+        <button type="button" id="theme-toggle" class="btn btn-ghost theme-toggle"></button>
     </aside>
 
     <main id="view" class="content" aria-live="polite"></main>
 
-    <div id="toasts" class="toasts" role="status"></div>
+    <div class="toasts">
+        <div id="alerts" class="toast-stack" role="alert"></div>
+        <div id="toasts" class="toast-stack" role="status"></div>
+    </div>
 
     <dialog id="dialog" class="dialog"></dialog>
 </body>
