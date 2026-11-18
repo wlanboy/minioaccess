@@ -117,8 +117,9 @@ docker run --name minioweb -d -p 9002:9002 \
 `compose.yaml` builds the image from the Dockerfile and starts it next to a local MinIO. The image is
 `pgsty/minio`, a community build of the upstream MinIO server. The official images are no longer freely
 available. `MINIO_ACCESS_KEY` and `MINIO_SECRET_KEY` from `.env` become the MinIO root credentials, and
-the app always talks to `http://minio:9000`.
+the app always talks to `http://minio:9000`. Exported shell variables take precedence over `.env`.
 ```
+cp .env.example .env   # enter your values
 docker compose up -d --build
 ```
 MinIO listens on `127.0.0.1:9000` (`MINIO_PORT`) and keeps its data in the `minio-data` volume.

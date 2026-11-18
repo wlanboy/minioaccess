@@ -1,7 +1,7 @@
-# Start: docker compose up -d --build
+# Start: cp .env.example .env (Werte eintragen), dann docker compose up -d --build
 # Lokaler Stack aus minioaccess und einem MinIO zum Testen. Compose liest .env (bleibt außerhalb
-# von Git) für beides: MINIO_ACCESS_KEY und MINIO_SECRET_KEY werden die Root-Credentials des
-# MinIO-Containers, der App-Container bekommt dieselben Werte per env_file.
+# von Git) oder exportierte Shell-Variablen: MINIO_ACCESS_KEY und MINIO_SECRET_KEY werden die
+# Root-Credentials des MinIO-Containers, der App-Container bekommt dieselben Werte per environment.
 # Image: pgsty/minio (Docker Hub), ein Community-Build des MinIO-Servers aus dem Upstream-Quellcode.
 # Die offiziellen Images (minio/minio, quay.io/minio/minio) sind nicht mehr frei abrufbar.
 
@@ -12,10 +12,11 @@ services:
       args:
         REVISION: ${REVISION:-unknown}
     image: minioaccess:local
-    env_file:
-      - path: .env
-        required: true
     environment:
+      # Werte aus .env oder der Shell, dieselben Credentials wie der MinIO-Container
+      MINIO_ACCESS_KEY: ${MINIO_ACCESS_KEY:?MINIO_ACCESS_KEY fehlt in .env}
+      MINIO_SECRET_KEY: ${MINIO_SECRET_KEY:?MINIO_SECRET_KEY fehlt in .env}
+      MINIO_ALIAS: ${MINIO_ALIAS:-local}
       # Immer gegen den MinIO aus diesem Stack, auch wenn .env einen anderen Endpoint nennt
       MINIO_ENDPOINT: http://minio:9000
     ports:
