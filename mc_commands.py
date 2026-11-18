@@ -26,6 +26,7 @@ class Settings:
     secret_key: str
     mc_binary: str = "./mc"
     mc_timeout: float = 15.0
+    strict_startup: bool = False
 
     def __post_init__(self):
         parts = urlsplit(self.endpoint)
@@ -50,6 +51,7 @@ def load_settings() -> Settings:
         secret_key=_require_env("MINIO_SECRET_KEY"),
         mc_binary=os.getenv("MC_BINARY") or shutil.which("mc") or "./mc",
         mc_timeout=float(os.getenv("MC_TIMEOUT", "15")),
+        strict_startup=os.getenv("STRICT_STARTUP", "").strip().lower() in ("1", "true", "yes", "on"),
     )
 
 
@@ -238,14 +240,22 @@ def ping() -> None:
 
 
 def check_connection():
-    """Prüft beim Start, ob mc ausführbar und MinIO mit den Admin-Credentials erreichbar ist."""
+    """Prüft beim Start, ob mc ausführbar und MinIO mit den Admin-Credentials erreichbar ist.
+
+    Ein fehlendes mc-Binary ist immer fatal. Ist MinIO nicht erreichbar, gibt es nur eine
+    Warnung, damit die App nicht in einen Crash-Loop läuft; /readyz meldet bis dahin 503.
+    Mit STRICT_STARTUP=true bricht der Start auch in diesem Fall ab.
+    """
     cfg = settings()
     if not (os.path.isfile(cfg.mc_binary) and os.access(cfg.mc_binary, os.X_OK)):
         raise RuntimeError(f"mc nicht gefunden oder nicht ausführbar: {cfg.mc_binary!r} (MC_BINARY setzen)")
     try:
         ping()
     except McError as e:
-        raise RuntimeError(f"MinIO nicht erreichbar: {e}") from e
+        if cfg.strict_startup:
+            raise RuntimeError(f"MinIO nicht erreichbar: {e}") from e
+        logger.warning("MinIO beim Start nicht erreichbar (%s → %s): %s", cfg.alias, cfg.endpoint, e)
+        return
     logger.info("MinIO-Verbindung OK (%s → %s)", cfg.alias, cfg.endpoint)
 
 

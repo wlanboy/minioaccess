@@ -463,19 +463,39 @@ class TestCheckConnection:
             check_connection()
         assert run.call_args.args[0] == ["admin", "info", "test"]
 
-    def test_fails_on_error_status_with_exit_0(self, fake_mc):
+    def test_fails_on_error_status_with_exit_0(self, fake_mc, use_settings):
         """mc admin info meldet „connection refused“ mit Exit 0, nur im JSON steht status=error."""
+        use_settings(mc_binary=fake_mc, strict_startup=True)
         output = '{"status":"error","error":"dial tcp 127.0.0.1:9: connect: connection refused","info":{}}'
         with patch("mc_commands.run_mc_command", return_value=output), \
                 pytest.raises(RuntimeError, match="connection refused"):
             check_connection()
 
-    def test_fails_on_non_json_output(self, fake_mc):
+    def test_fails_on_non_json_output(self, fake_mc, use_settings):
+        use_settings(mc_binary=fake_mc, strict_startup=True)
         with patch("mc_commands.run_mc_command", return_value="garbage"), pytest.raises(RuntimeError):
             check_connection()
 
-    def test_fails_when_minio_unreachable(self, fake_mc):
+    def test_fails_when_minio_unreachable_strict(self, fake_mc, use_settings):
+        use_settings(mc_binary=fake_mc, strict_startup=True)
         with patch("mc_commands.run_mc_command", side_effect=REFUSED), pytest.raises(RuntimeError):
+            check_connection()
+
+    def test_warns_when_minio_unreachable(self, fake_mc, caplog):
+        """Ohne STRICT_STARTUP startet die App trotzdem, /readyz meldet 503 (Plan 2.4)."""
+        with patch("mc_commands.run_mc_command", side_effect=REFUSED), caplog.at_level("WARNING"):
+            check_connection()
+        assert "nicht erreichbar" in caplog.text
+
+    def test_warns_on_error_status_with_exit_0(self, fake_mc, caplog):
+        output = '{"status":"error","error":"dial tcp 127.0.0.1:9: connect: connection refused","info":{}}'
+        with patch("mc_commands.run_mc_command", return_value=output), caplog.at_level("WARNING"):
+            check_connection()
+        assert "connection refused" in caplog.text
+
+    def test_binary_missing_fatal_even_without_strict(self, tmp_path, use_settings):
+        use_settings(mc_binary=str(tmp_path / "missing"), strict_startup=False)
+        with pytest.raises(RuntimeError, match="MC_BINARY"):
             check_connection()
 
     def test_fails_when_binary_missing(self, tmp_path, use_settings):
@@ -504,6 +524,7 @@ def minio_env(monkeypatch):
     }.items():
         monkeypatch.setenv(key, value)
     monkeypatch.delenv("MC_TIMEOUT", raising=False)
+    monkeypatch.delenv("STRICT_STARTUP", raising=False)
     return monkeypatch
 
 
@@ -520,6 +541,15 @@ class TestLoadSettings:
         minio_env.delenv("MINIO_SECRET_KEY")
         with pytest.raises(RuntimeError, match="MINIO_SECRET_KEY"):
             load_settings()
+
+    def test_strict_startup_default_off(self, minio_env):
+        assert load_settings().strict_startup is False
+
+    @pytest.mark.parametrize("value, expected", [("true", True), ("1", True), ("TRUE", True),
+                                                 ("false", False), ("0", False), ("", False)])
+    def test_strict_startup_from_env(self, minio_env, value, expected):
+        minio_env.setenv("STRICT_STARTUP", value)
+        assert load_settings().strict_startup is expected
 
     def test_timeout_from_env(self, minio_env):
         minio_env.setenv("MC_TIMEOUT", "2.5")

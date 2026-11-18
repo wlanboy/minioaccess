@@ -64,7 +64,9 @@ under `/tmp/.mc`, so the container also runs with a read-only root filesystem (`
 | `GET /healthz` | process answers, no `mc` call | liveness probe, Docker `HEALTHCHECK` |
 | `GET /readyz` | `mc admin info` succeeds (MinIO reachable, admin credentials valid), else `503` | readiness probe |
 
-The app also refuses to start if MinIO is not reachable at startup.
+If MinIO is not reachable at startup, the app logs a warning and starts anyway; `/readyz` returns `503` until
+MinIO answers. With `STRICT_STARTUP=true` the app refuses to start instead. A missing `mc` binary or missing
+`MINIO_*` variables always stop the start.
 
 ```yaml
 livenessProbe:
@@ -84,6 +86,7 @@ export MINIO_ALIAS=gmk
 # optional
 export MC_BINARY=/usr/local/bin/mc   # default: mc from PATH, else ./mc (Docker image: /app/mc)
 export MC_TIMEOUT=15                 # seconds per mc call, default 15
+export STRICT_STARTUP=false          # true: exit at startup if MinIO is unreachable, default false
 ```
 
 ## Docker run
