@@ -12,7 +12,6 @@ import mc_commands
 from mc_commands import (
     POLICY_TYPES,
     McError,
-    attach_policy,
     bucket_policy_name,
     change_password,
     create_bucket,
@@ -23,7 +22,6 @@ from mc_commands import (
     detach_policy,
     disable_user,
     enable_user,
-    ensure_bucket_policy,
     get_bucket_policies,
     is_valid_access_key,
     is_valid_bucket,
@@ -33,6 +31,7 @@ from mc_commands import (
     list_policy_details,
     list_users,
     remove_bucket_policies,
+    set_bucket_access,
 )
 
 logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO").upper())
@@ -312,9 +311,20 @@ def bucket_policy_attach(name: str, body: PolicyAttach):
     user = _require_user(body.user)
     if body.policy_type not in POLICY_TYPES:
         _fail(f"Fehler: Unbekannter Policy-Typ '{body.policy_type}'.")
-    policy = ensure_bucket_policy(name, body.policy_type)
-    attach_policy(policy, user)
-    return _ok(f"Policy '{policy}' für Benutzer '{user}' auf Bucket '{name}' gesetzt.")
+    change = set_bucket_access(name, user, body.policy_type)
+    if change.already_attached and not change.detached and not change.errors:
+        return _ok(f"Benutzer '{user}' hat die Policy '{change.policy}' auf Bucket '{name}' bereits.")
+    if change.detached:
+        message = (f"Zugriff von Benutzer '{user}' auf Bucket '{name}' auf '{change.policy}' geändert, "
+                   f"entfernt: {', '.join(change.detached)}.")
+    else:
+        message = f"Policy '{change.policy}' für Benutzer '{user}' auf Bucket '{name}' gesetzt."
+    if change.errors:
+        return {
+            "message": f"{message} Alte Zuordnungen nicht vollständig entfernt: {'; '.join(change.errors)}",
+            "warning": True,
+        }
+    return _ok(message)
 
 
 @app.delete("/api/buckets/{name}/policies/{policy}/users/{user}")

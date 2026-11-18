@@ -390,13 +390,39 @@ def create_bucket_policy(bucket: str, policy_type: str) -> str:
     return policy_name
 
 
+def _normalize_statements(statements) -> list:
+    """Vergleichbare Form von Statements: MinIO sortiert Actions beim Speichern um,
+    und Action/Resource dürfen String oder Liste sein."""
+    if not isinstance(statements, list):
+        return []
+    normalized = []
+    for stmt in statements:
+        if not isinstance(stmt, dict):
+            return []
+        rest = {k: v for k, v in stmt.items() if k not in ("Action", "Resource")}
+        normalized.append((
+            json.dumps(rest, sort_keys=True),
+            sorted(_as_list(stmt.get("Action"))),
+            sorted(_as_list(stmt.get("Resource"))),
+        ))
+    return sorted(normalized)
+
+
 def ensure_bucket_policy(bucket: str, policy_type: str) -> str:
-    """Stellt sicher, dass eine bucket-spezifische Policy existiert, und gibt ihren Namen zurück."""
+    """Stellt sicher, dass die bucket-spezifische Policy existiert und aktuell ist.
+
+    Weicht eine vorhandene Policy von policy_statements() ab (z. B. writeonly aus der
+    Zeit vor der Multipart-Erweiterung), wird sie neu geschrieben. `mc admin policy
+    create` überschreibt eine vorhandene Policy, auch wenn sie Usern zugeordnet ist.
+    """
     _check(is_valid_bucket(bucket), "Bucket", bucket)
     _check(policy_type in POLICY_TYPES, "Policy-Typ", policy_type)
     policy_name = bucket_policy_name(bucket, policy_type)
     if policy_name in list_policies():
-        return policy_name
+        current = _policy_document(policy_name).get("Statement")
+        if _normalize_statements(current) == _normalize_statements(policy_statements(bucket, policy_type)):
+            return policy_name
+        logger.info("Policy %s weicht vom Sollstand ab und wird neu geschrieben", policy_name)
     return create_bucket_policy(bucket, policy_type)
 
 
@@ -430,18 +456,36 @@ def _as_list(value) -> list:
     return list(value or [])
 
 
-def get_policy_details(policy_name: str) -> dict:
-    """Gibt Actions und Resources einer Policy zurück."""
+def _policy_document(policy_name: str) -> dict:
+    """Policy-Dokument aus `mc admin policy info`, bei unlesbarer Ausgabe ein leeres Dict.
+
+    Aktuelle mc-Versionen liefern {"policy": "<name>", "policyInfo": {"Policy": {...}}},
+    ältere {"policy": {...}}.
+    """
     output = run_mc_command(["admin", "policy", "info", _alias(), policy_name])
     try:
         data = json.loads(output)
     except json.JSONDecodeError:
-        return {"name": policy_name, "actions": [], "resources": []}
-    # mc admin policy info --json verpackt das Dokument: {"status":"success","policy":{...}}
-    policy_doc = data.get("policy", data) if isinstance(data, dict) else {}
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    info = data.get("policyInfo")
+    if isinstance(info, dict) and isinstance(info.get("Policy"), dict):
+        return info["Policy"]
+    if isinstance(data.get("policy"), dict):
+        return data["policy"]
+    return data if "Statement" in data else {}
+
+
+def get_policy_details(policy_name: str) -> dict:
+    """Gibt Actions und Resources einer Policy zurück."""
+    policy_doc = _policy_document(policy_name)
     actions: list[str] = []
     resources: list[str] = []
-    for stmt in policy_doc.get("Statement", []) if isinstance(policy_doc, dict) else []:
+    statements = policy_doc.get("Statement", [])
+    for stmt in statements if isinstance(statements, list) else []:
+        if not isinstance(stmt, dict):
+            continue
         actions.extend(a for a in _as_list(stmt.get("Action")) if a not in actions)
         resources.extend(r for r in _as_list(stmt.get("Resource")) if r not in resources)
     return {"name": policy_name, "actions": actions, "resources": resources}
@@ -478,6 +522,40 @@ def detach_policy(policy_name: str, user: str) -> str:
     _check(is_valid_policy_name(policy_name), "Policy", policy_name)
     _check(is_valid_access_key(user), "Benutzer", user)
     return run_mc_command(["admin", "policy", "detach", _alias(), policy_name, "--user", user])
+
+
+@dataclass
+class AccessChange:
+    """Ergebnis von set_bucket_access."""
+
+    policy: str
+    already_attached: bool = False
+    detached: list[str] = field(default_factory=list)
+    errors: list[str] = field(default_factory=list)
+
+
+def set_bucket_access(bucket: str, user: str, policy_type: str) -> AccessChange:
+    """Setzt die Zugriffsart eines Users auf einen Bucket („ersetzen“ statt „hinzufügen“).
+
+    Erst die neue Policy zuordnen, dann die anderen eigenen Policies desselben Buckets
+    lösen. So hat der User während des Wechsels nie weniger Rechte als vorher. Scheitert
+    das Zuordnen, bleibt alles beim Alten. Fehler beim Lösen werden gesammelt.
+    """
+    _check(is_valid_access_key(user), "Benutzer", user)
+    policy = ensure_bucket_policy(bucket, policy_type)
+    current = [entry["policy"] for entry in get_bucket_policies(bucket) if entry["user"] == user]
+    result = AccessChange(policy=policy, already_attached=policy in current)
+    if not result.already_attached:
+        attach_policy(policy, user)
+    for other in current:
+        if other == policy:
+            continue
+        try:
+            detach_policy(other, user)
+            result.detached.append(other)
+        except McError as e:
+            result.errors.append(f"{other} lösen: {e.message}")
+    return result
 
 
 @dataclass

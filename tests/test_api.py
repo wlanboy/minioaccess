@@ -4,7 +4,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 import main
-from mc_commands import McError, PolicyCleanup
+from mc_commands import AccessChange, McError, PolicyCleanup
 
 CSRF = {"X-Requested-With": "minioaccess"}
 
@@ -176,31 +176,63 @@ class TestBuckets:
     def test_attach_policy(self, client):
         with (
             patch.object(main, "list_buckets", return_value=["data"]),
-            patch.object(main, "ensure_bucket_policy", return_value="data-readonly") as ensure,
-            patch.object(main, "attach_policy", return_value="") as attach,
+            patch.object(main, "set_bucket_access", return_value=AccessChange("data-readonly")) as change,
         ):
             res = client.post("/api/buckets/data/policies", headers=CSRF,
                               json={"user": "bob", "policy_type": "readonly"})
         assert res.status_code == 200
-        ensure.assert_called_once_with("data", "readonly")
-        attach.assert_called_once_with("data-readonly", "bob")
+        assert "gesetzt" in res.json()["message"]
+        change.assert_called_once_with("data", "bob", "readonly")
+
+    def test_attach_policy_replaces_other(self, client):
+        """Plan 2.1: Wechsel readonly -> readwrite nennt die entfernte Policy."""
+        result = AccessChange("data-readwrite", detached=["data-readonly"])
+        with (
+            patch.object(main, "list_buckets", return_value=["data"]),
+            patch.object(main, "set_bucket_access", return_value=result),
+        ):
+            res = client.post("/api/buckets/data/policies", headers=CSRF,
+                              json={"user": "bob", "policy_type": "readwrite"})
+        assert res.status_code == 200
+        assert "data-readonly" in res.json()["message"]
+        assert "warning" not in res.json()
+
+    def test_attach_policy_already_attached(self, client):
+        with (
+            patch.object(main, "list_buckets", return_value=["data"]),
+            patch.object(main, "set_bucket_access", return_value=AccessChange("data-readonly", already_attached=True)),
+        ):
+            res = client.post("/api/buckets/data/policies", headers=CSRF,
+                              json={"user": "bob", "policy_type": "readonly"})
+        assert res.status_code == 200
+        assert "bereits" in res.json()["message"]
+
+    def test_attach_policy_detach_error_is_warning(self, client):
+        result = AccessChange("data-readwrite", errors=["data-readonly lösen: access denied"])
+        with (
+            patch.object(main, "list_buckets", return_value=["data"]),
+            patch.object(main, "set_bucket_access", return_value=result),
+        ):
+            res = client.post("/api/buckets/data/policies", headers=CSRF,
+                              json={"user": "bob", "policy_type": "readwrite"})
+        assert res.status_code == 200
+        assert res.json()["warning"] is True
+        assert "access denied" in res.json()["message"]
 
     def test_attach_policy_create_error(self, client):
         with (
             patch.object(main, "list_buckets", return_value=["data"]),
-            patch.object(main, "ensure_bucket_policy", side_effect=McError("access denied")),
-            patch.object(main, "attach_policy") as attach,
+            patch.object(main, "set_bucket_access", side_effect=McError("access denied")),
         ):
             res = client.post("/api/buckets/data/policies", headers=CSRF,
                               json={"user": "bob", "policy_type": "readonly"})
         assert res.status_code == 400
-        attach.assert_not_called()
 
     def test_attach_unknown_type(self, client):
         """Regression 2.1: Der Bucket-Name als Policy-Typ (alte Option „bucket-spezifisch“) wird abgelehnt."""
         with (
             patch.object(main, "list_buckets", return_value=["data"]),
-            patch.object(main, "ensure_bucket_policy") as ensure,
+            patch.object(main, "set_bucket_access") as ensure,
         ):
             res = client.post("/api/buckets/data/policies", headers=CSRF,
                               json={"user": "bob", "policy_type": "data"})
@@ -209,7 +241,7 @@ class TestBuckets:
 
     def test_attach_wildcard_bucket_rejected(self, client):
         """Regression: Bucket '*' hätte eine Policy auf arn:aws:s3:::* erzeugt."""
-        with patch.object(main, "ensure_bucket_policy") as ensure:
+        with patch.object(main, "set_bucket_access") as ensure:
             res = client.post("/api/buckets/*/policies", headers=CSRF,
                               json={"user": "bob", "policy_type": "readwrite"})
         assert res.status_code == 400
@@ -218,7 +250,7 @@ class TestBuckets:
     def test_attach_unknown_bucket(self, client):
         with (
             patch.object(main, "list_buckets", return_value=["data"]),
-            patch.object(main, "ensure_bucket_policy") as ensure,
+            patch.object(main, "set_bucket_access") as ensure,
         ):
             res = client.post("/api/buckets/other/policies", headers=CSRF,
                               json={"user": "bob", "policy_type": "readonly"})
@@ -234,7 +266,7 @@ class TestBuckets:
     def test_attach_invalid_user(self, client):
         with (
             patch.object(main, "list_buckets", return_value=["data"]),
-            patch.object(main, "ensure_bucket_policy") as ensure,
+            patch.object(main, "set_bucket_access") as ensure,
         ):
             res = client.post("/api/buckets/data/policies", headers=CSRF,
                               json={"user": "--insecure", "policy_type": "readonly"})

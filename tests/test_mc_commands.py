@@ -8,6 +8,7 @@ import pytest
 
 import mc_commands
 from mc_commands import (
+    AccessChange,
     McError,
     change_password,
     check_connection,
@@ -26,6 +27,7 @@ from mc_commands import (
     policy_statements,
     remove_bucket_policies,
     run_mc_command,
+    set_bucket_access,
 )
 
 MC = "/opt/mc-test"  # mc_binary aus tests/conftest.py
@@ -222,18 +224,55 @@ class TestCreateBucketPolicy:
         assert policy["Statement"] == policy_statements("testbucket", "readwrite")
 
 
+def _info_json(name: str, statements: list[dict]) -> str:
+    """Ausgabe von `mc --json admin policy info` (mc RELEASE.2025-08-13)."""
+    return json.dumps({
+        "status": "success",
+        "policy": name,
+        "policyInfo": {"PolicyName": name, "Policy": {"Version": "2012-10-17", "Statement": statements}},
+        "isGroup": False,
+    })
+
+
 class TestEnsureBucketPolicy:
+    def _ensure(self, info: str, policy_type: str = "readonly"):
+        name = f"data-{policy_type}"
+        with patch("mc_commands.list_policies", return_value=[name]), \
+             patch("mc_commands.run_mc_command", return_value=info), \
+             patch("mc_commands.create_bucket_policy", return_value=name) as create:
+            assert ensure_bucket_policy("data", policy_type) == name
+        return create
+
     def test_existing_policy_is_reused(self):
-        with patch("mc_commands.list_policies", return_value=["data-readonly"]), \
-             patch("mc_commands.create_bucket_policy") as create:
-            assert ensure_bucket_policy("data", "readonly") == "data-readonly"
+        create = self._ensure(_info_json("data-readonly", policy_statements("data", "readonly")))
         create.assert_not_called()
+
+    def test_reordered_actions_count_as_equal(self):
+        """MinIO sortiert Actions beim Speichern um, Action darf auch ein String sein."""
+        statements = [
+            {"Effect": "Allow", "Action": ["s3:ListBucket", "s3:GetBucketLocation"], "Resource": "arn:aws:s3:::data"},
+            {"Effect": "Allow", "Action": "s3:GetObject", "Resource": ["arn:aws:s3:::data/*"]},
+        ]
+        create = self._ensure(_info_json("data-readonly", list(reversed(statements))))
+        create.assert_not_called()
+
+    def test_outdated_writeonly_is_rewritten(self):
+        """Plan 2.2: writeonly von vor der Multipart-Erweiterung wird neu geschrieben."""
+        old = [{"Effect": "Allow", "Action": ["s3:PutObject"], "Resource": ["arn:aws:s3:::data/*"]}]
+        create = self._ensure(_info_json("data-writeonly", old), "writeonly")
+        create.assert_called_once_with("data", "writeonly")
+
+    def test_unreadable_info_is_rewritten(self):
+        create = self._ensure("kein json")
+        create.assert_called_once_with("data", "readonly")
 
     def test_missing_policy_is_created(self):
         with patch("mc_commands.list_policies", return_value=[]), \
+             patch("mc_commands.run_mc_command") as run, \
              patch("mc_commands.create_bucket_policy", return_value="data-writeonly") as create:
             assert ensure_bucket_policy("data", "writeonly") == "data-writeonly"
         create.assert_called_once_with("data", "writeonly")
+        run.assert_not_called()
 
     def test_list_error_is_raised(self):
         with patch("mc_commands.list_policies", side_effect=REFUSED), \
@@ -253,9 +292,79 @@ class TestGetPolicyDetails:
         assert details["actions"] == ["s3:GetObject", "s3:ListBucket"]
         assert details["resources"] == ["arn:aws:s3:::data/*", "arn:aws:s3:::data"]
 
+    def test_current_mc_format(self):
+        """mc RELEASE.2025-08-13 liefert das Dokument unter policyInfo.Policy."""
+        output = _info_json("data-readonly", policy_statements("data", "readonly"))
+        with patch("mc_commands.run_mc_command", return_value=output):
+            details = get_policy_details("data-readonly")
+        assert details["actions"] == ["s3:GetBucketLocation", "s3:ListBucket", "s3:GetObject"]
+        assert details["resources"] == ["arn:aws:s3:::data", "arn:aws:s3:::data/*"]
+
     def test_error_is_raised(self):
         with patch("mc_commands.run_mc_command", side_effect=REFUSED), pytest.raises(McError):
             get_policy_details("p")
+
+
+# ---------------------------------------------------------------------------
+# set_bucket_access: ersetzen statt hinzufügen (Plan 2.1)
+# ---------------------------------------------------------------------------
+
+class TestSetBucketAccess:
+    def _set(self, current: list[dict], policy_type: str = "readwrite", detach_error: McError | None = None):
+        with patch("mc_commands.ensure_bucket_policy", side_effect=lambda b, t: f"{b}-{t}"), \
+             patch("mc_commands.get_bucket_policies", return_value=current), \
+             patch("mc_commands.attach_policy") as attach, \
+             patch("mc_commands.detach_policy", side_effect=detach_error) as detach:
+            result = set_bucket_access("data", "bob", policy_type)
+        return result, attach, detach
+
+    def test_new_access_is_attached(self):
+        result, attach, detach = self._set([])
+        attach.assert_called_once_with("data-readwrite", "bob")
+        detach.assert_not_called()
+        assert result == AccessChange("data-readwrite")
+
+    def test_other_policy_of_bucket_is_replaced(self):
+        result, attach, detach = self._set([
+            {"user": "bob", "policy": "data-readonly"},
+            {"user": "alice", "policy": "data-writeonly"},
+        ])
+        attach.assert_called_once_with("data-readwrite", "bob")
+        detach.assert_called_once_with("data-readonly", "bob")
+        assert result.detached == ["data-readonly"]
+
+    def test_already_attached_is_not_attached_again(self):
+        result, attach, detach = self._set([{"user": "bob", "policy": "data-readwrite"}])
+        attach.assert_not_called()
+        detach.assert_not_called()
+        assert result.already_attached
+
+    def test_already_attached_still_removes_others(self):
+        result, attach, detach = self._set([
+            {"user": "bob", "policy": "data-readwrite"},
+            {"user": "bob", "policy": "data-readonly"},
+        ])
+        attach.assert_not_called()
+        detach.assert_called_once_with("data-readonly", "bob")
+        assert result.already_attached and result.detached == ["data-readonly"]
+
+    def test_detach_error_is_collected(self):
+        result, _, _ = self._set([{"user": "bob", "policy": "data-readonly"}], detach_error=McError("access denied"))
+        assert result.detached == []
+        assert result.errors == ["data-readonly lösen: access denied"]
+
+    def test_attach_error_keeps_old_access(self):
+        with patch("mc_commands.ensure_bucket_policy", return_value="data-readwrite"), \
+             patch("mc_commands.get_bucket_policies", return_value=[{"user": "bob", "policy": "data-readonly"}]), \
+             patch("mc_commands.attach_policy", side_effect=REFUSED), \
+             patch("mc_commands.detach_policy") as detach, pytest.raises(McError):
+            set_bucket_access("data", "bob", "readwrite")
+        detach.assert_not_called()
+
+    def test_invalid_user_is_rejected(self):
+        with patch("mc_commands.ensure_bucket_policy") as ensure, pytest.raises(ValueError):
+            set_bucket_access("data", "--insecure", "readwrite")
+        ensure.assert_not_called()
 
 
 # ---------------------------------------------------------------------------
