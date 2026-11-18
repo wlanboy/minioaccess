@@ -39,20 +39,24 @@ uv run uvicorn main:app --host 0.0.0.0 --port 9002
 ./getclient.sh
 ```
 Downloads `mc` for the current OS and architecture (linux/darwin, amd64/arm64) to `./mc` and verifies its SHA-256 checksum.
-Override the version with `MC_VERSION=RELEASE.… ./getclient.sh`.
+Version and checksums come from `mc-version.env`. Override the version with `MC_VERSION=RELEASE.… ./getclient.sh`;
+the checksum is then taken from the release's `.sha256sum` file.
 
 The MinIO client project is archived: `dl.min.io` answers `410 Gone`, so `mc` is taken from the
 [GitHub releases of minio/mc](https://github.com/minio/mc/releases). The last release is `RELEASE.2025-08-13T08-35-41Z`.
 
 ## Docker build
 ```
-docker build -t minioweb .
+docker build --build-arg REVISION=$(git rev-parse HEAD) -t minioweb .
 # multi-arch
 docker buildx build --platform linux/amd64,linux/arm64 -t minioweb .
 ```
-`mc` is pinned via `ARG MC_VERSION`, the per-architecture checksums are `ARG MC_SHA256_AMD64` / `ARG MC_SHA256_ARM64`.
-When changing the version, update all three (values from the `.sha256sum` files of the release) and `getclient.sh`.
-The image runs as non-root user `appuser`; app files and `mc` stay owned by root.
+The `mc` version and the Linux checksums live in `mc-version.env`, which both the Dockerfile and `getclient.sh` read.
+To change the version, update all three values there (checksums come from the `.sha256sum` files of the release).
+The file is committed and must only hold versions and checksums. Credentials go in `.env`, which stays out of git
+and out of the image.
+The image runs as non-root user `appuser` (UID 1000); app files and `mc` stay owned by root. `mc` keeps its config
+under `/tmp/.mc`, so the container also runs with a read-only root filesystem (`--read-only --tmpfs /tmp`).
 
 ## Health endpoints
 | Endpoint | Checks | Use |

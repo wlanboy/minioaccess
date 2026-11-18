@@ -1,2 +1,7 @@
 __pycache__/
 mc
+mc.tmp
+# Lokale Zugangsdaten (load_dotenv liest .env), nie einchecken
+.env
+.env.*
+!.env.example

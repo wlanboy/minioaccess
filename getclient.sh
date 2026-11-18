@@ -1,10 +1,16 @@
 #!/bin/sh
 # Lädt den MinIO-Client (mc) für lokale Entwicklung nach ./mc und prüft die Prüfsumme.
 # dl.min.io liefert mc nicht mehr aus (410 Gone), Quelle sind die GitHub-Releases.
-# Version und Prüfsummen synchron zum Dockerfile halten.
+# Version und Linux-Prüfsummen kommen aus mc-version.env (wie im Dockerfile).
 set -eu
 
-MC_VERSION="${MC_VERSION:-RELEASE.2025-08-13T08-35-41Z}"
+cd "$(dirname "$0")"
+
+# MC_VERSION aus der Umgebung hat Vorrang vor mc-version.env
+override_version="${MC_VERSION:-}"
+. ./mc-version.env
+pinned_version="$MC_VERSION"
+MC_VERSION="${override_version:-$pinned_version}"
 
 case "$(uname -s)" in
   Linux) os=linux ;;
@@ -18,12 +24,14 @@ case "$(uname -m)" in
   *) echo "Nicht unterstützte Architektur: $(uname -m)" >&2; exit 1 ;;
 esac
 
-# Linux-Prüfsummen fest eingetragen (wie im Dockerfile), sonst die veröffentlichte .sha256sum
-case "$os-$arch-$MC_VERSION" in
-  linux-amd64-RELEASE.2025-08-13T08-35-41Z) sha256=01f866e9c5f9b87c2b09116fa5d7c06695b106242d829a8bb32990c00312e891 ;;
-  linux-arm64-RELEASE.2025-08-13T08-35-41Z) sha256=14c8c9616cfce4636add161304353244e8de383b2e2752c0e9dad01d4c27c12c ;;
-  *) sha256="" ;;
-esac
+# Linux-Prüfsummen der gepinnten Version aus mc-version.env, sonst die veröffentlichte .sha256sum
+sha256=""
+if [ "$MC_VERSION" = "$pinned_version" ]; then
+  case "$os-$arch" in
+    linux-amd64) sha256="$MC_SHA256_LINUX_AMD64" ;;
+    linux-arm64) sha256="$MC_SHA256_LINUX_ARM64" ;;
+  esac
+fi
 
 url="https://github.com/minio/mc/releases/download/${MC_VERSION}/mc.${os}-${arch}.${MC_VERSION}"
 if [ -z "$sha256" ]; then
