@@ -1,4 +1,7 @@
-# simple minio web manager for minio community edition
+# minioaccess
+
+minioaccess is a simple web manager for the MinIO Community Edition. It manages users, buckets, ACLs and policies through the MinIO admin API and uses the `mc` client for this. A FastAPI backend serves a static HTML and JavaScript frontend and a JSON API.
+
 * uses the mc client for access to the admin api, from the maintained fork [pgsty/mc](https://github.com/pgsty/mc)
 * provides management of
   * users
@@ -8,7 +11,7 @@
 * frontend: static HTML + vanilla JS (no framework, no build step), served by FastAPI from `static/`
 * JSON API under `/api/*`; write requests require the header `X-Requested-With: minioaccess` (CSRF protection)
 
-## Screenhots
+## Screenshots
 ![Users](screenshots/users.png)
 ![Buckets](screenshots/buckets.png)
 ![ACLs](screenshots/acls.png)
