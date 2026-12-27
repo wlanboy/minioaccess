@@ -45,6 +45,12 @@ def test_static_not_modified(client):
     assert client.get("/app.js", headers={"If-None-Match": etag}).status_code == 304
 
 
+def test_static_gzip(client):
+    res = client.get("/app.js", headers={"Accept-Encoding": "gzip"})
+    assert res.status_code == 200
+    assert res.headers["content-encoding"] == "gzip"
+
+
 def test_api_without_static_cache_header(client):
     with patch.object(main, "list_users", return_value=[]):
         assert "cache-control" not in client.get("/api/users").headers
