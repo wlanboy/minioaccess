@@ -8,6 +8,8 @@ anyio==4.16.0
     # via
     #   fastapi
     #   starlette
+bcrypt==5.1.0
+    # via minioaccess
 click==8.5.1
     # via uvicorn
 fastapi==0.168.5

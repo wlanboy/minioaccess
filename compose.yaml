@@ -12,6 +12,11 @@ services:
       args:
         REVISION: ${REVISION:-unknown}
     image: minioaccess:local
+    # Optionale Basic Auth aus generatesec.sh. format: raw, sonst ersetzt Compose die $ im Hash.
+    env_file:
+      - path: .secenv
+        required: false
+        format: raw
     environment:
       # Werte aus .env oder der Shell, dieselben Credentials wie der MinIO-Container
       MINIO_ACCESS_KEY: ${MINIO_ACCESS_KEY:?MINIO_ACCESS_KEY fehlt in .env}

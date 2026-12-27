@@ -1,7 +1,25 @@
+# Python und Werkzeuge
 __pycache__/
+*.py[oc]
+.venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+*.egg-info/
+*.log
+
+# mc-Binary aus getclient.sh
 mc
 mc.tmp
+
 # Lokale Zugangsdaten (load_dotenv liest .env), nie einchecken
 .env
 .env.*
 !.env.example
+# Basic Auth aus generatesec.sh
+.secenv
+
+# Editor und System
+.vscode/
+.idea/
+.DS_Store

@@ -1,9 +1,15 @@
+import os
 from dataclasses import replace
 
 import pytest
 
 import mc_commands
 from mc_commands import Settings
+
+# Vor dem Import von main: Eine lokale .secenv darf die Tests nicht unter Basic Auth stellen.
+# load_dotenv überschreibt vorhandene Variablen nicht, auch keine leeren.
+os.environ["MINIOACCESS_AUTH_USER"] = ""
+os.environ["MINIOACCESS_AUTH_HASH"] = ""
 
 TEST_SETTINGS = Settings(
     alias="test",

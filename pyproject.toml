@@ -8,6 +8,7 @@ dependencies = [
     "python-dotenv>=1.2.5",
     "fastapi>=0.168.5",
     "uvicorn>=0.58.0",
+    "bcrypt>=5.1.0",
 ]
 
 [tool.pytest.ini_options]

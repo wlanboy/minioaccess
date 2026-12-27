@@ -16,7 +16,11 @@ mc
 mc.tmp
 .env
 .env.*
+.secenv
+.secenv.*
 Dockerfile
+compose.yaml
+*.sh
 .dockerignore
 .vscode/
 .idea/

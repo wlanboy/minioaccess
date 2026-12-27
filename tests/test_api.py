@@ -109,6 +109,23 @@ class TestCsrf:
         assert res.status_code == 200
         disable.assert_called_once_with("bob")
 
+    def test_forwarded_host_allowed(self, client):
+        """Reverse Proxy schreibt Host um, der ursprüngliche Host steht in X-Forwarded-Host."""
+        with patch.object(main, "disable_user", return_value="") as disable:
+            res = client.post(
+                "/api/users/bob/disable",
+                headers={**CSRF, "Origin": "https://minio.example", "X-Forwarded-Host": "minio.example, proxy2"},
+            )
+        assert res.status_code == 200
+        disable.assert_called_once_with("bob")
+
+    def test_forwarded_host_mismatch_rejected(self, client):
+        res = client.post(
+            "/api/users/bob/disable",
+            headers={**CSRF, "Origin": "http://evil.example", "X-Forwarded-Host": "minio.example"},
+        )
+        assert res.status_code == 403
+
     def test_get_needs_no_header(self, client):
         with patch.object(main, "list_users", return_value=[]):
             assert client.get("/api/users").status_code == 200
@@ -394,6 +411,24 @@ class TestArgumentInjection:
 # ---------------------------------------------------------------------------
 
 class TestDetails:
+    @pytest.fixture(autouse=True)
+    def no_builtin(self):
+        with patch.object(main, "is_builtin_policy", return_value=False) as builtin:
+            yield builtin
+
+    def test_delete_builtin_policy_rejected(self, client, no_builtin):
+        no_builtin.return_value = True
+        with (
+            patch.object(main, "policy_users") as users,
+            patch.object(main, "delete_policy") as delete,
+        ):
+            res = client.delete("/api/policies/consoleAdmin?detach=true", headers=CSRF)
+        assert res.status_code == 400
+        assert "System-Policy" in res.json()["detail"]
+        no_builtin.assert_called_once_with("consoleAdmin")
+        users.assert_not_called()
+        delete.assert_not_called()
+
     def test_bucket_list(self, client):
         with patch.object(main, "list_buckets", return_value=BUCKETS):
             assert client.get("/api/buckets").json() == BUCKETS

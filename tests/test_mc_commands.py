@@ -21,6 +21,7 @@ from mc_commands import (
     get_bucket_policies,
     get_policy,
     get_policy_details,
+    is_builtin_policy,
     is_valid_bucket,
     list_buckets,
     list_policy_details,
@@ -380,6 +381,22 @@ class TestGetPolicyDetails:
         with patch("mc_commands.run_mc_command", return_value=json.dumps(doc)):
             assert get_policy_details("consoleAdmin", {})["builtin"] is True
             assert get_policy_details("data-readonly", {})["builtin"] is False
+
+
+class TestIsBuiltinPolicy:
+    def test_own_policy(self):
+        info = _info_json("data-readonly", policy_statements("data", "readonly"), created=True)
+        with patch("mc_commands.run_mc_command", return_value=info):
+            assert is_builtin_policy("data-readonly") is False
+
+    def test_builtin_without_create_date(self):
+        with patch("mc_commands.run_mc_command", return_value=_info_json("iamAdmin", [])):
+            assert is_builtin_policy("iamAdmin") is True
+
+    def test_invalid_name(self):
+        with patch("mc_commands.run_mc_command") as run, pytest.raises(ValueError):
+            is_builtin_policy("--help")
+        run.assert_not_called()
 
 
 class TestGetPolicy:

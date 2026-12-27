@@ -299,16 +299,14 @@ def disable_user(access_key: str) -> str:
     return run_mc_command(["admin", "user", "disable", _alias(), access_key])
 
 
-def _add_user(access_key: str, secret_key: str) -> str:
-    """`mc admin user add ALIAS KEY` liest das Secret von stdin, wenn es kein Terminal ist."""
-    return run_mc_command(["admin", "user", "add", _alias(), access_key], stdin=secret_key + "\n")
-
-
 def create_user(access_key: str, secret_key: str) -> str:
-    """Erstellt einen neuen Benutzer."""
+    """Erstellt einen Benutzer oder setzt das Secret eines vorhandenen neu.
+
+    `mc admin user add ALIAS KEY` liest das Secret von stdin, wenn es kein Terminal ist.
+    """
     _check(is_valid_access_key(access_key), "Benutzer", access_key)
     _check(is_valid_secret(secret_key), "Secret", secret_key)
-    return _add_user(access_key, secret_key)
+    return run_mc_command(["admin", "user", "add", _alias(), access_key], stdin=secret_key + "\n")
 
 
 def delete_user(access_key: str) -> str:
@@ -318,10 +316,8 @@ def delete_user(access_key: str) -> str:
 
 
 def change_password(access_key: str, secret_key: str) -> str:
-    """Ändert das Passwort eines Benutzers."""
-    _check(is_valid_access_key(access_key), "Benutzer", access_key)
-    _check(is_valid_secret(secret_key), "Secret", secret_key)
-    return _add_user(access_key, secret_key)
+    """Ändert das Passwort eines Benutzers (`admin user add` überschreibt das Secret)."""
+    return create_user(access_key, secret_key)
 
 
 # ---------------------------------------------------------------------------
@@ -518,6 +514,19 @@ def _policy_document(policy_name: str) -> dict:
     return _read_policy(policy_name).document
 
 
+def is_builtin_policy(policy_name: str) -> bool:
+    """True für die eingebauten Policies von MinIO (consoleAdmin, readwrite, iamAdmin …)."""
+    _check(is_valid_policy_name(policy_name), "Policy", policy_name)
+    return _read_policy(policy_name).builtin
+
+
+def _policy_summary(policy_name: str, info: PolicyInfo, users: dict[str, list[str]] | None) -> dict:
+    """Gemeinsamer Teil von get_policy_details und get_policy. users=None fragt policy_users() ab."""
+    if users is None:
+        users = policy_users()
+    return {"name": policy_name, "builtin": info.builtin, "users": users.get(policy_name, [])}
+
+
 def get_policy_details(policy_name: str, users: dict[str, list[str]] | None = None) -> dict:
     """Actions und Resources einer Policy, dazu `builtin` und die zugeordneten User.
 
@@ -532,27 +541,14 @@ def get_policy_details(policy_name: str, users: dict[str, list[str]] | None = No
             continue
         actions.extend(a for a in _as_list(stmt.get("Action")) if a not in actions)
         resources.extend(r for r in _as_list(stmt.get("Resource")) if r not in resources)
-    if users is None:
-        users = policy_users()
-    return {
-        "name": policy_name,
-        "builtin": info.builtin,
-        "actions": actions,
-        "resources": resources,
-        "users": users.get(policy_name, []),
-    }
+    return {**_policy_summary(policy_name, info, users), "actions": actions, "resources": resources}
 
 
 def get_policy(policy_name: str) -> dict:
     """Vollständiges Policy-Dokument mit `builtin` und den zugeordneten Usern."""
     _check(is_valid_policy_name(policy_name), "Policy", policy_name)
     info = _read_policy(policy_name)
-    return {
-        "name": policy_name,
-        "builtin": info.builtin,
-        "users": policy_users().get(policy_name, []),
-        "document": info.document,
-    }
+    return {**_policy_summary(policy_name, info, None), "document": info.document}
 
 
 POLICY_DETAIL_WORKERS = 8

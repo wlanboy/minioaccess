@@ -1,0 +1,4 @@
+# Optionale Basic Auth. Erzeugen mit ./generatesec.sh [benutzer], das schreibt .secenv.
+# Beide leer oder Datei fehlt: keine Anmeldung. Werte ohne Anführungszeichen (compose: format: raw).
+MINIOACCESS_AUTH_USER=
+MINIOACCESS_AUTH_HASH=

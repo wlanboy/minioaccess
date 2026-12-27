@@ -72,7 +72,7 @@ WORKDIR /app
 COPY --from=builder /opt/venv /opt/venv
 COPY --from=builder /app/mc /app/mc
 COPY --from=builder /app/licenses /app/licenses
-COPY main.py mc_commands.py /app/
+COPY main.py mc_commands.py auth.py /app/
 COPY static/ /app/static/
 
 USER appuser

@@ -10,6 +10,7 @@ minioaccess is a simple web manager for the MinIO Community Edition. It manages 
   * policies
 * frontend: static HTML + vanilla JS (no framework, no build step), served by FastAPI from `static/`
 * JSON API under `/api/*`; write requests require the header `X-Requested-With: minioaccess` (CSRF protection)
+* optional login with HTTP Basic Auth, see [Login (optional)](#login-optional)
 
 ## Screenshots
 ![Users](screenshots/users.png)
@@ -65,6 +66,32 @@ and out of the image.
 The image runs as non-root user `appuser` (UID 1000); app files and `mc` stay owned by root. The license and notice
 of `mc` (AGPL-3.0) are in `/app/licenses/mc/`. `mc` keeps its config
 under `/tmp/.mc`, so the container also runs with a read-only root filesystem (`--read-only --tmpfs /tmp`).
+
+## Login (optional)
+Without a login, anyone who reaches port 9002 has full MinIO admin rights. Either enable Basic Auth or run the
+service only behind an authenticating proxy (oauth2-proxy, Authelia).
+
+```
+./generatesec.sh admin   # asks for the password twice, writes .secenv
+docker compose up -d
+```
+
+| Variable | Content |
+|---|---|
+| `MINIOACCESS_AUTH_USER` | user name, no colon |
+| `MINIOACCESS_AUTH_HASH` | bcrypt hash of the password (`$2a$`, `$2b$` or `$2y$`) |
+
+If both are empty or `.secenv` is missing, there is no login. If only one is set or the hash is not bcrypt, the app refuses to start.
+Compose reads `.secenv` with `format: raw`, so the `$` in the hash stay intact. A local start
+(`uv run uvicorn main:app`) also reads `.secenv`; values from the environment take precedence. `/healthz` and
+`/readyz` stay open for Docker and Kubernetes probes, everything else asks for the password. To switch the login
+off, delete `.secenv` and restart. Basic Auth sends the password only Base64-encoded, so outside localhost put
+TLS in front.
+
+## Reverse proxy
+Write requests check that the `Origin` header of the browser matches the `Host` header or the first value of
+`X-Forwarded-Host`. A proxy that rewrites `Host` must either pass the original host on
+(nginx: `proxy_set_header Host $host;`) or set `X-Forwarded-Host`. Otherwise every change fails with `403`.
 
 ## Health endpoints
 | Endpoint | Checks | Use |

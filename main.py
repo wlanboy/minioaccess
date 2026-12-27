@@ -3,11 +3,13 @@ import os
 from contextlib import asynccontextmanager
 from urllib.parse import urlsplit
 
+from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
+import auth
 import mc_commands
 from mc_commands import (
     POLICY_TYPES,
@@ -25,6 +27,7 @@ from mc_commands import (
     enable_user,
     get_bucket_policies,
     get_policy,
+    is_builtin_policy,
     is_valid_access_key,
     is_valid_bucket,
     is_valid_policy_name,
@@ -39,6 +42,13 @@ from mc_commands import (
 )
 
 logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO").upper())
+logger = logging.getLogger(__name__)
+
+# Optionale Basic Auth aus .secenv (generatesec.sh) oder der Umgebung. Beim Import gelesen,
+# damit eine halbe oder kaputte Konfiguration den Start abbricht. Werte aus der Umgebung
+# haben Vorrang vor .secenv.
+load_dotenv(".secenv")
+AUTH_CREDENTIALS = auth.credentials_from_env(os.environ)
 
 MIN_SECRET_LENGTH = 12
 
@@ -67,10 +77,23 @@ async def mc_error_handler(_request: Request, exc: McError):
 # beantwortet die App nicht (keine CORS-Middleware). Formular-POSTs und
 # no-cors-fetch() von fremden Seiten scheitern damit. Sec-Fetch-Site und Origin
 # werden zusätzlich geprüft, falls der Browser sie mitschickt.
+#
+# Origin muss zu Host oder X-Forwarded-Host passen. Ein Reverse Proxy, der den
+# Host umschreibt, trägt den ursprünglichen Host meist in X-Forwarded-Host ein.
+# Den Header kann eine fremde Seite ebenfalls nicht ohne Preflight setzen.
 
 CSRF_HEADER = "x-requested-with"
 CSRF_VALUE = "minioaccess"
 SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
+
+
+def _allowed_hosts(request: Request) -> set[str]:
+    hosts = {request.headers.get("host", "")}
+    # Bei mehreren Proxys steht der ursprüngliche Host vorne
+    forwarded = request.headers.get("x-forwarded-host", "").split(",")[0].strip()
+    if forwarded:
+        hosts.add(forwarded)
+    return hosts - {""}
 
 
 def _csrf_violation(request: Request) -> str | None:
@@ -80,7 +103,7 @@ def _csrf_violation(request: Request) -> str | None:
     if fetch_site and fetch_site not in ("same-origin", "none"):
         return f"Cross-Site-Anfrage abgelehnt ({fetch_site})."
     origin = request.headers.get("origin")
-    if origin and urlsplit(origin).netloc != request.headers.get("host"):
+    if origin and urlsplit(origin).netloc not in _allowed_hosts(request):
         return "Origin passt nicht zum Host."
     return None
 
@@ -92,6 +115,16 @@ async def csrf_protect(request: Request, call_next):
         if violation:
             return JSONResponse({"detail": f"Fehler: {violation}"}, status_code=403)
     return await call_next(request)
+
+
+# Basic Auth liegt außerhalb des CSRF-Schutzes (ohne Anmeldung gibt es 401 statt 403)
+# und innerhalb der Security-Header, damit auch die 401 CSP und nosniff trägt.
+# Starlette führt die zuletzt hinzugefügte Middleware zuerst aus.
+if AUTH_CREDENTIALS:
+    app.add_middleware(auth.BasicAuthMiddleware, credentials=AUTH_CREDENTIALS)
+    logger.info("Basic Auth an (Benutzer %s)", AUTH_CREDENTIALS.user.decode())
+else:
+    logger.info("Basic Auth aus")
 
 
 # ---------------------------------------------------------------------------
@@ -380,8 +413,13 @@ def policies_detail(name: str):
 
 @app.delete("/api/policies/{name}")
 def policies_delete(name: str, detach: bool = False):
-    """Lehnt zugeordnete Policies mit 409 ab, außer mit ?detach=true (dann erst lösen, dann löschen)."""
+    """Lehnt zugeordnete Policies mit 409 ab, außer mit ?detach=true (dann erst lösen, dann löschen).
+
+    System-Policies von MinIO (consoleAdmin, readwrite …) lehnt die API immer ab.
+    """
     name = _require_policy(name)
+    if is_builtin_policy(name):
+        _fail(f"Fehler: Policy '{name}' ist eine System-Policy von MinIO und kann nicht gelöscht werden.")
     users = policy_users().get(name, [])
     if users and not detach:
         raise HTTPException(
