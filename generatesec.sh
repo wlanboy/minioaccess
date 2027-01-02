@@ -8,7 +8,7 @@ set -eu
 
 # Anpassen: Präfix der Variablen und Befehl, der die Werte übernimmt
 PREFIX=MINIOACCESS
-NEUSTART="docker compose up -d"
+NEUSTART="docker compose up -d --force-recreate"
 
 cd "$(dirname "$0")"
 out=.secenv
