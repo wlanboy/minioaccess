@@ -1,12 +1,14 @@
 import logging
 import os
+from collections.abc import Mapping
 from contextlib import asynccontextmanager
+from pathlib import Path
 from urllib.parse import urlsplit
 
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.gzip import GZipMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -52,6 +54,41 @@ load_dotenv(".secenv")
 AUTH_CREDENTIALS = auth.credentials_from_env(os.environ)
 
 MIN_SECRET_LENGTH = 12
+
+
+def static_max_age(env: Mapping[str, str]) -> int:
+    """Browser-Cache für statische Dateien in Sekunden, 0 = überall no-cache. Ungültige Werte brechen den Start ab."""
+    raw = env.get("STATIC_MAX_AGE", "").strip() or "300"
+    try:
+        value = int(raw)
+    except ValueError:
+        value = -1
+    if value < 0:
+        raise SystemExit(f"STATIC_MAX_AGE muss eine Sekundenzahl >= 0 sein, ist {raw!r}")
+    return value
+
+
+STATIC_MAX_AGE = static_max_age(os.environ)
+
+
+class CachedStaticFiles(StaticFiles):
+    """index.html prüft der Browser per ETag, alles andere gilt max_age Sekunden.
+
+    public ist nötig, weil der Browser Antworten auf Anfragen mit Authorization-Header sonst nicht speichert.
+    max_age=0 schaltet das Caching ab, dann gilt überall no-cache.
+    """
+
+    def __init__(self, *args, max_age: int = 300, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self.max_age = max_age
+
+    def file_response(self, full_path, *args, **kwargs) -> Response:
+        response = super().file_response(full_path, *args, **kwargs)
+        if self.max_age > 0 and Path(str(full_path)).name != "index.html":
+            response.headers["Cache-Control"] = f"max-age={self.max_age}, public"
+        else:
+            response.headers["Cache-Control"] = "no-cache"
+        return response
 
 
 @asynccontextmanager
@@ -152,9 +189,10 @@ async def security_headers(request: Request, call_next):
     response = await call_next(request)
     for name, value in SECURITY_HEADERS.items():
         response.headers.setdefault(name, value)
-    # Frontend-Dateien ohne Cache-Busting: Der Browser fragt bei jedem Laden per
-    # ETag nach (304, wenn unverändert). Sonst trifft nach einem Update ein altes
-    # app.js auf die neue API.
+    # Frontend-Dateien ohne Cache-Busting: index.html und alles andere bei
+    # STATIC_MAX_AGE=0 setzt CachedStaticFiles auf no-cache (ETag, 304 wenn
+    # unverändert), die übrigen statischen Dateien auf max-age. setdefault lässt
+    # diesen Header stehen und greift nur für Antworten ohne eigenen, etwa 404.
     if not request.url.path.startswith("/api/"):
         response.headers.setdefault("Cache-Control", "no-cache")
     return response
@@ -441,7 +479,11 @@ def policies_delete(name: str, detach: bool = False):
 
 
 # Statisches Frontend zuletzt einhängen, damit /api/* Vorrang hat.
-app.mount("/", StaticFiles(directory="static", html=True), name="static")
+app.mount(
+    "/",
+    CachedStaticFiles(directory="static", html=True, max_age=STATIC_MAX_AGE),
+    name="static",
+)
 
 
 if __name__ == "__main__":

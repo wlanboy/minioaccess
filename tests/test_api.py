@@ -1,6 +1,7 @@
 from unittest.mock import patch
 
 import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 import main
@@ -32,12 +33,39 @@ def test_static_assets(client):
     assert client.get("/theme.js").status_code == 200
 
 
-@pytest.mark.parametrize("path", ["/", "/app.js", "/style.css", "/theme.js"])
-def test_static_no_cache(client, path):
-    """Browser muss nach einem Update per ETag nachfragen statt alte Dateien zu nutzen."""
+def test_index_no_cache(client):
+    """Browser muss nach einem Update per ETag nachfragen statt eine alte index.html zu nutzen."""
+    for path in ("/", "/index.html"):
+        res = client.get(path)
+        assert res.headers["cache-control"] == "no-cache"
+        assert "etag" in res.headers
+
+
+@pytest.mark.parametrize("path", ["/app.js", "/style.css", "/theme.js"])
+def test_static_cached(client, path):
+    """public: Mit Authorization-Header speichert der Browser die Antwort sonst nicht."""
     res = client.get(path)
-    assert res.headers["cache-control"] == "no-cache"
+    assert res.headers["cache-control"] == "max-age=300, public"
     assert "etag" in res.headers
+
+
+def test_static_max_age_zero(tmp_path):
+    (tmp_path / "a.js").write_text("1")
+    (tmp_path / "index.html").write_text("<p>x</p>")
+    app = FastAPI()
+    app.mount("/", main.CachedStaticFiles(directory=tmp_path, html=True, max_age=0))
+    zero = TestClient(app)
+    assert zero.get("/a.js").headers["cache-control"] == "no-cache"
+    assert zero.get("/").headers["cache-control"] == "no-cache"
+
+
+def test_static_max_age_env():
+    assert main.static_max_age({}) == 300
+    assert main.static_max_age({"STATIC_MAX_AGE": "0"}) == 0
+    assert main.static_max_age({"STATIC_MAX_AGE": "60"}) == 60
+    for bad in ("abc", "-1"):
+        with pytest.raises(SystemExit):
+            main.static_max_age({"STATIC_MAX_AGE": bad})
 
 
 def test_static_not_modified(client):

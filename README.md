@@ -88,6 +88,12 @@ Compose reads `.secenv` with `format: raw`, so the `$` in the hash stay intact. 
 off, delete `.secenv` and restart. Basic Auth sends the password only Base64-encoded, so outside localhost put
 TLS in front.
 
+## Static files
+`index.html` is sent with `no-cache` and an ETag. All other static files get `Cache-Control: max-age=300, public`
+(`STATIC_MAX_AGE`, `0` = `no-cache` everywhere), so the browser does not ask for every file again, even with Basic
+Auth. API responses carry no such header. Without a hash in the file name, a new version applies only after the
+time has passed or with Ctrl+F5.
+
 ## Reverse proxy
 Write requests check that the `Origin` header of the browser matches the `Host` header or the first value of
 `X-Forwarded-Host`. A proxy that rewrites `Host` must either pass the original host on
@@ -122,6 +128,7 @@ export MINIO_ALIAS=gmk
 export MC_BINARY=/usr/local/bin/mc   # default: mc from PATH, else ./mc (Docker image: /app/mc)
 export MC_TIMEOUT=15                 # seconds per mc call, default 15
 export STRICT_STARTUP=false          # true: exit at startup if MinIO is unreachable, default false
+export STATIC_MAX_AGE=300            # browser cache for JS, CSS and favicon in seconds, 0 = no-cache everywhere, default 300
 ```
 
 ## Docker run

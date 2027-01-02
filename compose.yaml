@@ -24,6 +24,8 @@ services:
       MINIO_ALIAS: ${MINIO_ALIAS:-local}
       # Immer gegen den MinIO aus diesem Stack, auch wenn .env einen anderen Endpoint nennt
       MINIO_ENDPOINT: http://minio:9000
+      # Browser-Cache in Sekunden für JS, CSS und Favicon, 0 = überall no-cache
+      STATIC_MAX_AGE: ${STATIC_MAX_AGE:-300}
     ports:
       - "${MINIOACCESS_PORT:-9002}:9002"
     depends_on:
